@@ -12,3 +12,7 @@ assets/private
 config.local.*
 compose.override.yml
 docker-compose.override.yml
+*.key
+*.pem
+*.pfx
+*.p12

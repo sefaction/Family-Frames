@@ -16,3 +16,7 @@ docker-compose.override.yml
 coverage/
 .DS_Store
 Thumbs.db
+*.key
+*.pem
+*.pfx
+*.p12

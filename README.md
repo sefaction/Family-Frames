@@ -2,7 +2,7 @@
 
 A self-hosted digital photo-frame application for Immich and Unraid, with a central settings dashboard and lightweight displays for devices such as Frameo.
 
-**Status:** development foundation using synthetic artwork only. Not a production photo service. No Immich credentials are needed or accepted yet.
+**Status:** development preview with synthetic artwork by default. The frame manager and optional authenticated Immich connection are under review; not yet a production photo service. Do not expose the demo to the network.
 
 ## Try the baseline
 
@@ -13,7 +13,7 @@ npm test
 npm start
 ```
 
-Open http://127.0.0.1:8765/ to manage the sample profiles. Use the display links for each profile. Settings are stored in the ignored `data/` directory.
+Open http://127.0.0.1:8765/ to manage the sample profiles. Create or edit frames, then use each frame's unique display URL. Settings are stored in the ignored `data/` directory.
 
 With Docker Compose:
 
@@ -21,10 +21,11 @@ With Docker Compose:
 docker compose up --build
 ```
 
-The starter publishes only to localhost. Do not expose it to a LAN or the public internet until authentication, frame pairing, and private asset authorization are implemented. The Docker volume persists settings; do not delete it when rebuilding. This is not yet an Unraid production deployment.
+The starter publishes only to localhost. The development GUI can connect to Immich using a private administrator password and read-only API key, but production transport, authorization and device acceptance need independent review before LAN or public exposure. The Docker volume persists settings; do not delete it when rebuilding. This is not yet an Unraid production deployment.
 
 ## Project documentation
 
+- [Frame manager and connection setup](docs/FRAME_MANAGER.md)
 - [Architecture and milestones](docs/ARCHITECTURE.md)
 - [Work queue and delivery conventions](AGENTS.md)
 - [Privacy and public-repository rules](SECURITY.md)

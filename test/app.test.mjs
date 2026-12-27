@@ -1,39 +1,112 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
+import {createServer} from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
 import {createApp} from '../src/server.mjs';
 
-async function start(dataDir){
-  const app=createApp({dataDir}); app.listen(0,'127.0.0.1'); await once(app,'listening');
-  const url='http://127.0.0.1:'+app.address().port;
-  return {url,close:()=>new Promise((resolve,reject)=>app.close(e=>e?reject(e):resolve()))};
+const settings=(name,source='demo',albums=[],people=[])=>({name,source,albums,people,allPeople:false,fit:'contain',interval:8,enabled:true});
+async function listening(app){
+  app.listen(0,'127.0.0.1');await once(app,'listening');
+  return {url:'http://127.0.0.1:'+app.address().port,close:()=>new Promise((resolve,reject)=>app.close(e=>e?reject(e):resolve()))};
 }
-test('entry points, profile isolation, validation, empty fallback and restart persistence',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'family-frames-test-'));
-  let server=await start(dir);
-  const get=(path)=>fetch(server.url+path);
-  const put=(id,body,headers={})=>fetch(server.url+'/api/frame/'+id,{method:'PUT',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+function start(dataDir,adminPassword=''){return listening(createApp({dataDir,adminPassword}));}
+function client(server,cookie=''){
+  return async(path,method='GET',body,headers={})=>fetch(server.url+path,{method,headers:{...cookie?{Cookie:cookie}:{},...body?{'Content-Type':'application/json'}:{},...headers},body:body?JSON.stringify(body):undefined});
+}
+const displayApi=f=>'/api'+f.displayPath;
+const aID='11111111-1111-4111-8111-111111111111',bID='22222222-2222-4222-8222-222222222222',pID='33333333-3333-4333-8333-333333333333',xID='44444444-4444-4444-8444-444444444444',yID='55555555-5555-4555-8555-555555555555';
+const sampleKey='synthetic-test-key-only', password='synthetic-admin-passphrase';
+test('legacy migration, independently managed persistent frame URLs, media isolation, revocation and empty selection',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'family-frames-test-'));let server;
   try{
-    assert.equal((await get('/health')).status,200);
-    assert.match(await (await get('/')).text(),/Family Frames/);
-    assert.match(await (await get('/frame/alpha')).text(),/display.js/);
-    const beta=await (await get('/api/frame/beta')).json();
-    const alpha=await (await get('/api/frame/alpha')).json();
-    assert.equal(alpha.images.length,2);assert.notDeepEqual(alpha.images,beta.images);
-    assert.equal((await get(alpha.images[0])).headers.get('content-type'),'image/svg+xml');
-    assert.deepEqual((await (await get('/api/frame/empty')).json()).images,[]);
-    assert.equal((await get('/frame/not-found')).status,404);
-    assert.equal((await put('alpha',{fit:'cover',interval:17})).status,200);
-    assert.equal((await put('alpha',{fit:'bad',interval:17})).status,400);
-    assert.equal((await put('alpha',{fit:'contain',interval:0})).status,400);
-    assert.equal((await put('alpha',{fit:'contain',interval:5},{Origin:'https://unrelated.invalid'})).status,403);
-    assert.deepEqual(await (await get('/api/frame/beta')).json(),beta);
-    await server.close();server=await start(dir);
-    const saved=await (await get('/api/frame/alpha')).json();
-    assert.equal(saved.fit,'cover');assert.equal(saved.interval,17);
-    assert.deepEqual(await (await get('/api/frame/beta')).json(),beta);
-  }finally{await server.close(); await rm(dir,{recursive:true,force:true});}
+    const old=new DatabaseSync(join(dir,'profiles.sqlite'));old.exec("CREATE TABLE profiles(id TEXT PRIMARY KEY,fit TEXT,interval INTEGER);INSERT INTO profiles VALUES('alpha','cover',19)");old.close();
+    server=await start(dir);let req=client(server);
+    assert.equal((await req('/health')).status,200);
+    assert.match(await(await req('/')).text(),/Family Frames/);
+    const list=await(await req('/api/manage/frames')).json();
+    assert.equal(list.find(x=>x.id==='alpha').interval,19);
+    const a=await(await req('/api/manage/frames','POST',settings('New A','demo',['demo-landscapes']))).json();
+    const b=await(await req('/api/manage/frames','POST',settings('New B','demo',['demo-coast']))).json();
+    assert.notEqual(a.displayPath,b.displayPath);assert.match(a.displayPath,/^\/display\/[0-9a-f]{48}$/);
+    assert.match(await(await req(a.displayPath)).text(),/display.js/);
+    let d=await(await req(displayApi(a))).json();assert.equal(d.images.length,2);
+    assert.deepEqual(Object.keys(d).sort(),['fit','images','interval']);
+    const bImages=(await(await req(displayApi(b))).json()).images;
+    assert.equal((await req(d.images[0])).status,200);
+    assert.equal((await req(d.images[0].replace(a.displayPath.slice(9),b.displayPath.slice(9)))).status,404);
+    const next={...settings('Renamed A','demo',['demo-landscapes']),revision:a.revision,fit:'cover',interval:17};
+    const saved=await(await req('/api/manage/frames/'+a.id,'PUT',next)).json();
+    assert.equal(saved.displayPath,a.displayPath);
+    assert.equal((await req('/api/manage/frames/'+a.id,'PUT',next)).status,409);
+    assert.equal((await req('/api/manage/frames/'+a.id,'PUT',{...next,revision:saved.revision,interval:0})).status,400);
+    assert.equal((await req('/api/manage/frames/'+a.id,'PUT',{...next,revision:saved.revision,albums:['missing']})).status,400);
+    assert.equal((await req('/api/manage/frames/'+a.id,'PUT',{...next,revision:saved.revision},{Origin:'https://unrelated.invalid'})).status,403);
+    assert.deepEqual((await(await req(displayApi(b))).json()).images,bImages);
+    const empty=await(await req('/api/manage/frames','POST',settings('Empty A'))).json();
+    assert.deepEqual((await(await req(displayApi(empty))).json()).images,[]);
+    assert.equal((await req('/api/manage/connection','POST',{url:'http://localhost:1',key:sampleKey})).status,403);
+    const rotated=await(await req('/api/manage/frames/'+a.id+'/rotate','POST',{revision:saved.revision})).json();
+    assert.notEqual(rotated.displayPath,a.displayPath);assert.equal((await req(a.displayPath)).status,404);
+    assert.equal((await req(d.images[0])).status,404);
+    await server.close();server=await start(dir);req=client(server);
+    const after=(await(await req('/api/manage/frames')).json()).find(x=>x.id===a.id);
+    assert.equal(after.name,'Renamed A');assert.equal(after.interval,17);assert.equal(after.displayPath,rotated.displayPath);
+    const disabled=await(await req('/api/manage/frames/'+b.id,'PUT',{...settings('New B','demo',['demo-coast']),enabled:false,revision:b.revision})).json();
+    assert.equal(disabled.enabled,false);assert.equal((await req(b.displayPath)).status,404);assert.equal((await req(bImages[0])).status,404);
+  }finally{if(server)await server.close();await rm(dir,{recursive:true,force:true});}
+});
+test('authenticated read-only Immich connection, catalog, strict filtered source and thumbnail authorization',async()=>{
+  const requests=[];let redirects=0;
+  const target=await listening(createServer((req,res)=>{redirects++;res.end('unexpected');}));
+  const provider=await listening(createServer(async(req,res)=>{
+    const u=new URL(req.url,'http://localhost');requests.push({path:u.pathname,method:req.method,key:req.headers['x-api-key']});
+    const json=v=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(v));};
+    if(req.headers['x-api-key']!==sampleKey){res.statusCode=401;return res.end();}
+    if(u.pathname==='/api/server/version')return json({major:4,minor:0,patch:0});
+    if(u.pathname==='/api/albums')return json(u.searchParams.has('isOwned')?[{id:aID,albumName:'Synthetic Album A'}]:[{id:bID,albumName:'Synthetic Album B'}]);
+    if(u.pathname==='/api/people')return json({people:[{id:pID,name:'Synthetic Person',isHidden:false}]});
+    if(u.pathname==='/api/search/random'){
+      const chunks=[];for await(const c of req)chunks.push(c);
+      const body=JSON.parse(Buffer.concat(chunks).toString());assert.equal(body.filter.type.eq,'IMAGE');assert.equal(body.filter.visibility.eq,'timeline');
+      assert.ok(body.filter.or.length>0);const branches=body.filter.or;
+      return json(branches[0].albumIds?.any.includes(aID)?[{id:xID,type:'IMAGE',visibility:'timeline'}]:[{id:yID,type:'IMAGE',visibility:'timeline'}]);
+    }
+    if(u.pathname==='/api/assets/'+xID+'/thumbnail'){res.setHeader('Content-Type','image/png');return res.end(Buffer.from('synthetic-image'));}
+    if(u.pathname==='/api/assets/'+yID+'/thumbnail'){res.writeHead(302,{Location:target.url+'/image'});return res.end();}
+    res.statusCode=404;res.end();
+  }));
+  const dir=await mkdtemp(join(tmpdir(),'family-frames-auth-'));let server;
+  try{
+    server=await start(dir,password);const anonymous=client(server);
+    assert.equal((await anonymous('/api/manage/frames')).status,401);
+    assert.equal((await anonymous('/api/manage/connection','POST',{url:provider.url,key:sampleKey})).status,401);
+    const login=await anonymous('/api/login','POST',{password});assert.equal(login.status,200);
+    const cookie=login.headers.get('set-cookie').split(';')[0],req=client(server,cookie);
+    const result=await req('/api/manage/connection','POST',{url:provider.url,key:sampleKey});assert.equal(result.status,200);
+    const info=await result.json();assert.equal(info.version,'4.0.0');assert.equal(info.albumCount,2);assert.ok(!JSON.stringify(info).includes(sampleKey));
+    assert.ok(!(await readFile(join(dir,'profiles.sqlite'))).includes(Buffer.from(sampleKey)));
+    const catalog=await(await req('/api/manage/catalog?source=immich')).json();assert.equal(catalog.albums.length,2);assert.equal(catalog.people.length,1);
+    const a=await(await req('/api/manage/frames','POST',settings('Live A','immich',[aID],[pID]))).json();
+    const b=await(await req('/api/manage/frames','POST',settings('Live B','immich',[bID]))).json();
+    const empty=await(await req('/api/manage/frames','POST',settings('Live Empty','immich'))).json();
+    const before=requests.length;
+    assert.deepEqual((await(await anonymous(displayApi(empty))).json()).images,[]);assert.equal(requests.length,before);
+    const d=await(await anonymous(displayApi(a))).json();assert.equal(d.images.length,1);assert.ok(!JSON.stringify(d).includes(sampleKey));assert.ok(!JSON.stringify(d).includes(provider.url));
+    assert.equal((await anonymous(d.images[0])).status,200);
+    assert.equal((await anonymous(d.images[0].replace(a.displayPath.slice(9),b.displayPath.slice(9)))).status,404);
+    const bDisplay=await(await anonymous(displayApi(b))).json();
+    assert.notEqual((await anonymous(bDisplay.images[0])).status,200);assert.equal(redirects,0);
+    const rotated=await(await req('/api/manage/frames/'+a.id+'/rotate','POST',{revision:a.revision})).json();
+    assert.equal((await anonymous(d.images[0])).status,404);
+    assert.equal((await anonymous(rotated.displayPath)).status,200);
+    await req('/api/logout','POST',{});assert.equal((await req('/api/manage/frames')).status,401);
+    await server.close();server=await start(dir);const locked=client(server);
+    assert.equal((await(await locked('/api/session')).json()).locked,true);
+    assert.equal((await locked('/api/manage/frames')).status,401);
+    assert.deepEqual((await(await locked(displayApi(rotated))).json()).images,[]);
+  }finally{if(server)await server.close();await provider.close();await target.close();await rm(dir,{recursive:true,force:true});}
 });

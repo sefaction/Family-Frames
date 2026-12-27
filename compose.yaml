@@ -3,6 +3,9 @@ services:
     build: .
     ports:
       - "127.0.0.1:8765:8765"
+    environment:
+      FRAME_ADMIN_PASSWORD: "${FRAME_ADMIN_PASSWORD:-}"
+      FRAME_COOKIE_SECURE: "${FRAME_COOKIE_SECURE:-false}"
     volumes:
       - frame-data:/app/data
     restart: unless-stopped
