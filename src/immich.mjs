@@ -73,5 +73,5 @@ export function immichClient(base,key){
     // Only IDs of image assets returned by the exact restricted search leave this adapter.
     return [...new Set(result.filter(a=>uuid.test(a.id)&&a.type==='IMAGE'&&a.visibility!=='locked'&&a.visibility!=='hidden'&&a.visibility!=='archive').map(a=>a.id))];
   }
-  return {origin,version,catalog,select,thumbnail:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id+'/thumbnail?size=preview',null,true);}};
+  return {origin,version,catalog,select,details:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id);},thumbnail:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id+'/thumbnail?size=preview',null,true);}};
 }

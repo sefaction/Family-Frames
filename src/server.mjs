@@ -3,7 +3,7 @@ import { randomBytes,createHash,timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { demoCatalog,demoSelection,openStore } from './frames.mjs';
+import { demoCatalog,demoSelection,demoDetails,displaySettings,openStore } from './frames.mjs';
 import { immichClient,encryptSecret,decryptSecret,uuid } from './immich.mjs';
 
 const artwork={dawn:['#f6c69e','#8d577a','#eecf77'],forest:['#b9d5b4','#306a52','#f2d292'],ocean:['#a4d4e4','#2e667f','#f8e4a5'],sunset:['#e9a2a1','#7d4963','#ffc66a']};
@@ -16,9 +16,9 @@ const json=(res,code,data,extra)=>send(res,code,JSON.stringify(data),'applicatio
 const html=(res,body)=>send(res,200,body,'text/html; charset=utf-8');
 const render=(title,body,script)=>'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><link rel="stylesheet" href="/style.css"></head><body>'+body+(script?'<script src="'+script+'"></script>':'')+'</body></html>';
 const validList=a=>Array.isArray(a)&&a.length<=100&&a.every(x=>typeof x==='string'&&x.length<=80)&&new Set(a).size===a.length;
-function frameInput(v){
+function frameInput(v,previous){
   if(!v||typeof v.name!=='string'||v.name.trim().length===0||v.name.trim().length>80||!['contain','cover'].includes(v.fit)||!Number.isInteger(v.interval)||v.interval<2||v.interval>300||typeof v.enabled!=='boolean'||!['demo','immich'].includes(v.source)||!validList(v.albums)||!validList(v.people)||typeof v.allPeople!=='boolean')throw Error('Invalid frame settings');
-  return {name:v.name.trim(),fit:v.fit,interval:v.interval,enabled:v.enabled,source:v.source,albums:v.albums,people:v.people,allPeople:v.allPeople};
+  return {name:v.name.trim(),fit:v.fit,interval:v.interval,enabled:v.enabled,source:v.source,albums:v.albums,people:v.people,allPeople:v.allPeople,display:displaySettings(v.display,previous)};
 }
 async function readJson(req){
   if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))throw Error('JSON required');
@@ -26,6 +26,15 @@ async function readJson(req){
   try{return JSON.parse(result);}catch{throw Error('Invalid JSON');}
 }
 const safeCompare=(a,b)=>timingSafeEqual(createHash('sha256').update(a).digest(),createHash('sha256').update(b).digest());
+const cleanText=(value,max=160)=>typeof value==='string'?value.trim().slice(0,max):'';
+export function photoInfo(asset,options){
+  const details=asset?.exifInfo??{},out={};
+  if(options.date){const date=cleanText(asset?.localDateTime||details.dateTimeOriginal||asset?.fileCreatedAt,40).slice(0,10);if(/^\d{4}-\d{2}-\d{2}$/.test(date))out.date=date;}
+  if(options.people&&Array.isArray(asset?.people))out.people=[...new Set(asset.people.filter(p=>p&&!p.isHidden).map(p=>cleanText(p.name,80)).filter(Boolean))].slice(0,12);
+  if(options.location)out.location=[...new Set([details.city,details.state,details.country].map(v=>cleanText(v,100)).filter(Boolean))].join(', ');
+  if(options.caption)out.caption=cleanText(details.description,240);
+  return out;
+}
 const tokenRe=/^[0-9a-f]{48}$/;
 const sessionRe=/^[0-9a-f]{64}$/;
 const allowedHost=h=>/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(h||'');
@@ -41,7 +50,7 @@ function adminPasswordFromConfig(){
   if(file)return readFileSync(file,'utf8').trim();
   return process.env.FRAME_ADMIN_PASSWORD||'';
 }
-const attachLink=f=>({id:f.id,name:f.name,fit:f.fit,interval:f.interval,enabled:f.enabled,source:f.source,albums:f.albums,people:f.people,allPeople:f.allPeople,revision:f.revision,displayPath:'/display/'+f.token});
+const attachLink=f=>({id:f.id,name:f.name,fit:f.fit,interval:f.interval,enabled:f.enabled,source:f.source,albums:f.albums,people:f.people,allPeople:f.allPeople,display:f.display,revision:f.revision,displayPath:'/display/'+f.token});
 export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPassword=adminPasswordFromConfig(),secureCookies=process.env.FRAME_COOKIE_SECURE==='true',adminOrigin=process.env.FRAME_ADMIN_ORIGIN||'',displayOrigin=process.env.FRAME_DISPLAY_ORIGIN||'',allowInsecureLanAdmin=process.env.FRAME_ALLOW_INSECURE_LAN_ADMIN==='true'}={}){
   const adminAddress=configuredOrigin(adminOrigin),displayAddress=configuredOrigin(displayOrigin);
   if(adminAddress?.protocol==='https:')secureCookies=true;
@@ -136,7 +145,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           const old=store.byId(m[1]);if(!old)return json(res,404,{error:'Frame not found'});
           if(req.method==='PUT'&&!m[2]){
             const b=await readJson(req);if(b.revision!==old.revision)return json(res,409,{error:'Frame changed; refresh before saving'});
-            const f=frameInput(b);await checkSources(f);const saved=store.update(old.id,f,old.revision);
+            const f=frameInput(b,old.display);await checkSources(f);const saved=store.update(old.id,f,old.revision);
             if(!saved)return json(res,409,{error:'Frame changed; refresh before saving'});
             cache.delete(old.id);return json(res,200,attachLink(saved));
           }
@@ -150,15 +159,30 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       const page=path.match(/^\/display\/([0-9a-f]{48})$/);
       if(page&&req.method==='GET'){
         if(!store.byToken(page[1]))return json(res,404,{error:'Frame not found or disabled'});
-        return html(res,render('Family Frames display','<div id="display" class="display" data-token="'+page[1]+'"><div id="slide" class="slide"></div><p id="state" class="state">Loading display…</p></div>','/display.js'));
+        return html(res,render('Family Frames display','<div id="display" class="display" data-token="'+page[1]+'"><div id="slide" class="slide"></div><div id="clock" class="display-clock"><span id="clockDate"></span><strong id="clockTime"></strong></div><div id="photoInfo" class="photo-info" aria-live="off"></div><p id="state" class="state">Loading display.</p><div id="displayControls" class="display-controls"><button id="previous" type="button" aria-label="Previous photo">&#8249;</button><button id="pause" type="button" aria-label="Pause slideshow">&#8545;</button><button id="next" type="button" aria-label="Next photo">&#8250;</button></div></div>','/display.js'));
       }
       const display=path.match(/^\/api\/display\/([0-9a-f]{48})$/);
       if(display&&req.method==='GET'){
         const frame=store.byToken(display[1]);if(!frame)return json(res,404,{error:'Frame not found or disabled'});
         try{
           const data=await getAssets(frame);if(!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Frame changed'});
-          return json(res,200,{fit:frame.fit,interval:frame.interval,images:data.ids.map(id=>'/media/'+frame.token+'/'+id)});
+          return json(res,200,{fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:data.ids.map(id=>'/media/'+frame.token+'/'+id)});
         }catch{return json(res,503,{error:'Selected photo source is unavailable'});}
+      }
+      const meta=path.match(/^\/api\/photo-info\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);
+      if(meta&&req.method==='GET'&&tokenRe.test(meta[1])){
+        const frame=store.byToken(meta[1]);if(!frame)return json(res,404,{error:'Frame not found or disabled'});
+        const data=await getAssets(frame);
+        if(!assertCurrent(frame,data.providerRevision)||!data.ids.includes(meta[2]))return json(res,404,{error:'Image not assigned to this frame'});
+        const options=frame.display;
+        if(!options.date&&!options.people&&!options.location&&!options.caption)return json(res,200,{});
+        if(frame.source==='demo')return json(res,200,photoInfo(demoDetails(meta[2]),options));
+        const p=store.provider();if(!p||p.revision!==data.providerRevision)return json(res,409,{error:'Connection changed'});
+        try{
+          const asset=await providerClient(p).details(meta[2]);
+          if(!assertCurrent(frame,p.revision)||asset?.id!==meta[2]||asset?.type!=='IMAGE'||['locked','hidden','archive'].includes(asset.visibility)||asset.isTrashed)return json(res,404,{error:'Image not assigned to this frame'});
+          return json(res,200,photoInfo(asset,options));
+        }catch{return json(res,200,{});}
       }
       const media=path.match(/^\/media\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);
       if(media&&req.method==='GET'&&tokenRe.test(media[1])){

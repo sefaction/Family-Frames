@@ -1,1 +1,34 @@
 html,body{margin:0;min-height:100%;background:#101922;color:#e9f2f3;font-family:Arial,sans-serif}*{box-sizing:border-box}.dashboard{max-width:1280px;margin:0 auto;padding:36px 24px}.eyebrow{letter-spacing:.18em;font-size:11px;color:#97d9c0;font-weight:bold}h1{font-size:40px;margin:6px 0;letter-spacing:-1px}h2{margin:0;font-size:21px}header p,.muted{color:#aabcc8}.small{font-size:12px;line-height:1.5}.toolbar{display:flex;gap:12px;align-items:center;justify-content:flex-end;margin:20px 0}.toolbar p{margin-right:auto}.panel,.card{border-radius:14px;background:#1b2a38;padding:20px;border:1px solid #334758}.connection{margin-bottom:24px}.connection h2{display:inline-block;margin-right:14px}.connection-form{display:grid;gap:12px;grid-template-columns:1fr 1fr auto;align-items:end}.connection-form .status{grid-column:1/-1;margin:0}.profiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:18px}.card-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px}.badge{display:inline-block;padding:4px 8px;border-radius:20px;background:#314556;color:#d5e4e8;font-size:12px}.badge.success{background:#25483f;color:#b3eed8}.preview{width:100%;height:164px;background:#0a111b center center no-repeat;border-radius:9px;text-align:center;display:flex;align-items:center;justify-content:center;color:#b3c4cd}.card label,.panel label{display:block;margin:10px 0;color:#c0cbd1;font-size:14px;line-height:1.4}input:not([type=checkbox]),select{display:block;width:100%;padding:10px;margin-top:5px;background:#0c1622;color:#fff;border:1px solid #516476;border-radius:7px;font:inherit}input[type=checkbox]{margin-left:12px;vertical-align:middle}fieldset{padding:8px 12px;border-radius:8px;border:1px solid #41566b;margin:14px 0}legend{font-weight:bold;color:#b4d6c7}.primary,.secondary,.login button{border:0;padding:11px 15px;border-radius:7px;font-weight:bold;cursor:pointer;white-space:normal}.primary,.login button{background:#9ce2c8;color:#10251f}.secondary{background:#304354;color:#d6e8e9}.primary:disabled,.secondary:disabled{opacity:.6}a.link{color:#b0e7d1;display:inline-block;margin:9px}.status{min-height:1em;color:#b4d6c7;font-size:13px;overflow-wrap:anywhere}.share{border-top:1px solid #405467;padding-top:8px;margin-top:8px}.share input{font-size:12px}.share button{margin:4px 6px 4px 0}.login{max-width:420px}.display{position:fixed;top:0;left:0;width:100%;height:100%;background:#080d13}.slide{position:absolute;top:0;left:0;width:100%;height:100%;background-position:center;background-repeat:no-repeat;background-size:contain}.state{position:absolute;top:45%;width:100%;text-align:center;font-size:20px;color:#a6b1b9;text-shadow:0 1px 4px #000}@media (max-width:730px){.dashboard{padding:18px 12px}.connection-form{grid-template-columns:1fr}.toolbar{flex-wrap:wrap}.profiles{display:block}.card{margin-bottom:14px}}
+
+/* Full-screen, layered photo presentation; simple fallbacks for older WebViews. */
+.display{overflow:hidden;background:#000;color:#fff;font-family:Arial,sans-serif}
+.slide,.photo-layer,.frame-picture,.photo-backdrop{position:absolute;top:0;left:0;width:100%;height:100%}
+.slide{overflow:hidden}
+.photo-layer{overflow:hidden;background:#000;transition-property:opacity,transform;transition-timing-function:ease-in-out;opacity:1}
+.photo-layer.entering.fade,.photo-layer.outgoing.fade{opacity:0}
+.photo-layer.entering.slide{transform:translateX(100%)}
+.photo-layer.outgoing.slide{transform:translateX(-100%)}
+.photo-layer.visible{opacity:1;transform:translateX(0)}
+.photo-backdrop{filter:blur(24px) brightness(.55);transform:scale(1.14);object-fit:cover;opacity:.95}
+.frame-picture{object-position:center;display:block}
+.frame-picture.fit-contain{object-fit:contain}
+.frame-picture.fit-cover{object-fit:cover}
+.display-clock,.photo-info{position:absolute;z-index:5;bottom:0;padding:18px;color:white;text-shadow:0 2px 4px #000,0 1px 12px #000;pointer-events:none;font-size:17px;font-size:clamp(13px,2vw,22px);line-height:1.35;max-width:58%;overflow-wrap:break-word;background:transparent}
+.display[data-overlay-enabled="yes"]:after{content:'';position:absolute;z-index:4;left:0;right:0;bottom:0;height:32%;background:linear-gradient(0deg,rgba(0,0,0,.58),transparent);pointer-events:none}.display-clock{left:0;max-width:40%;padding-right:22px}
+.display-clock span,.display-clock strong{display:block}
+.display-clock strong{font-size:2.55em;font-weight:400;letter-spacing:-.04em;white-space:nowrap}
+.photo-info{right:0;text-align:right;padding-left:22px}
+.photo-info:empty{display:none}
+.metadata-row{margin:.15em 0}
+.metadata-row.caption{font-style:italic}
+.display[data-overlay-size="small"] .display-clock,.display[data-overlay-size="small"] .photo-info{font-size:13px;font-size:clamp(11px,1.4vw,17px)}
+.display[data-overlay-size="large"] .display-clock,.display[data-overlay-size="large"] .photo-info{font-size:21px;font-size:clamp(15px,2.6vw,28px)}
+.display-controls{position:absolute;z-index:9;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:8px;opacity:0;transition:opacity .2s}
+.display-controls.shown,.display-controls:focus-within{opacity:1}
+.display-controls button{font:inherit;font-size:26px;color:white;border:1px solid rgba(255,255,255,.5);background:rgba(0,0,0,.6);border-radius:50%;width:48px;height:48px;cursor:pointer}
+.display .state{z-index:6}
+@media(max-height:420px){.display-clock,.photo-info{padding:7px 10px}.display-clock strong{font-size:2em}.display-controls button{width:38px;height:38px;font-size:21px}}
+@media(prefers-reduced-motion:reduce){.photo-layer,.display-controls{transition:none!important}}
+.appearance-options{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}.appearance-options .check-option{margin:5px 0}.appearance-options .check-option input{margin-left:0;margin-right:7px}
+.preview{position:relative;overflow:hidden}.preview .preview-overlay{position:absolute;bottom:0;right:0;padding:6px;color:white;text-align:right;font-size:10px;text-shadow:0 1px 3px #000;background:linear-gradient(0deg,#0009,transparent);max-width:65%}
+.preview .preview-clock{position:absolute;bottom:0;left:0;padding:6px;color:white;font-size:13px;text-shadow:0 1px 3px #000;background:linear-gradient(0deg,#0009,transparent)}
