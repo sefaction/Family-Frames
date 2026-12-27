@@ -9,6 +9,29 @@ const demoAssets=[
   {id:'forest',albums:['demo-landscapes'],people:['demo-person-a','demo-person-b']},
   {id:'ocean',albums:['demo-coast'],people:['demo-person-b']},
   {id:'sunset',albums:['demo-coast'],people:['demo-person-b']}];
+export const displayDefaults=Object.freeze({clock:true,date:false,people:false,location:false,caption:false,transition:'fade',duration:800,backdrop:'blur',clockFormat:'12h',overlaySize:'medium'});
+export function displaySettings(value,previous=displayDefaults){
+  if(value===undefined)return {...previous};
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid frame display settings');
+  const result={...previous};
+  for(const k of Object.keys(value)){
+    if(!Object.hasOwn(displayDefaults,k))throw Error('Invalid frame display settings');
+    const v=value[k];
+    if(typeof displayDefaults[k]==='boolean'&&typeof v!=='boolean')throw Error('Invalid frame display setting');
+    if(k==='transition'&&!['fade','slide','cut'].includes(v))throw Error('Invalid frame transition');
+    if(k==='duration'&&(!Number.isInteger(v)||v<200||v>2500))throw Error('Invalid frame transition duration');
+    if(k==='backdrop'&&!['blur','solid'].includes(v))throw Error('Invalid frame backdrop');
+    if(k==='clockFormat'&&!['12h','24h'].includes(v))throw Error('Invalid frame clock format');
+    if(k==='overlaySize'&&!['small','medium','large'].includes(v))throw Error('Invalid frame overlay size');
+    result[k]=v;
+  }
+  return result;
+}
+export function demoDetails(id){
+  const asset=demoAssets.find(a=>a.id===id);
+  if(!asset)return {};
+  return {localDateTime:'2024-05-18T12:00:00.000Z',exifInfo:{city:'Example City',state:'Example Region',country:'Example Country',description:'A sample photograph'},people:asset.people.map(id=>demoCatalog.people.find(p=>p.id===id))};
+}
 export const newToken=()=>randomBytes(24).toString('hex');
 export function demoSelection(frame){
   return demoAssets.filter(a=>frame.albums.some(id=>a.albums.includes(id))||(frame.people.length&&(frame.allPeople?frame.people.every(id=>a.people.includes(id)):frame.people.some(id=>a.people.includes(id))))).map(a=>a.id);
@@ -19,7 +42,7 @@ export function openStore(dataDir){
   db.exec(`PRAGMA busy_timeout=5000;
   CREATE TABLE IF NOT EXISTS frames(id TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE,name TEXT NOT NULL,fit TEXT NOT NULL CHECK(fit IN ('cover','contain')),interval INTEGER NOT NULL CHECK(interval BETWEEN 2 AND 300),enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),source TEXT NOT NULL CHECK(source IN('demo','immich')),albums TEXT NOT NULL,people TEXT NOT NULL,all_people INTEGER NOT NULL CHECK(all_people IN(0,1)),revision INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS provider(id INTEGER PRIMARY KEY CHECK(id=1),origin TEXT NOT NULL,key_cipher TEXT NOT NULL,version TEXT NOT NULL,revision TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS frame_schema(key TEXT PRIMARY KEY,value TEXT NOT NULL);`);
+  CREATE TABLE IF NOT EXISTS frame_schema(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS frame_display_options(frame_id TEXT PRIMARY KEY, settings TEXT NOT NULL);`);
   if(!db.prepare("SELECT value FROM frame_schema WHERE key='initialized'").get()){
     db.exec('BEGIN IMMEDIATE');
     try{
@@ -32,14 +55,16 @@ export function openStore(dataDir){
       db.prepare("INSERT INTO frame_schema VALUES('initialized','1')").run();db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}
   }
-  const decode=r=>r?{id:r.id,token:r.token,name:r.name,fit:r.fit,interval:r.interval,enabled:Boolean(r.enabled),source:r.source,albums:JSON.parse(r.albums),people:JSON.parse(r.people),allPeople:Boolean(r.all_people),revision:r.revision}:null;
+  const loadOptions=id=>{const row=db.prepare('SELECT settings FROM frame_display_options WHERE frame_id=?').get(id);return displaySettings(row?JSON.parse(row.settings):undefined);};
+  const saveOptions=(id,options)=>db.prepare('INSERT INTO frame_display_options(frame_id,settings) VALUES(?,?) ON CONFLICT(frame_id) DO UPDATE SET settings=excluded.settings').run(id,JSON.stringify(options));
+  const decode=r=>r?{id:r.id,token:r.token,name:r.name,fit:r.fit,interval:r.interval,enabled:Boolean(r.enabled),source:r.source,albums:JSON.parse(r.albums),people:JSON.parse(r.people),allPeople:Boolean(r.all_people),display:loadOptions(r.id),revision:r.revision}:null;
   const list=()=>db.prepare('SELECT * FROM frames ORDER BY name,id').all().map(decode);
   const byId=id=>decode(db.prepare('SELECT * FROM frames WHERE id=?').get(id));
   const byToken=token=>decode(db.prepare('SELECT * FROM frames WHERE token=? AND enabled=1').get(token));
   const params=f=>[f.name,f.fit,f.interval,Number(f.enabled),f.source,JSON.stringify(f.albums),JSON.stringify(f.people),Number(f.allPeople)];
   return {list,byId,byToken,close:()=>db.close(),
-    create(f){const id=randomUUID();db.prepare('INSERT INTO frames VALUES(?,?,?,?,?,?,?,?,?,?,1)').run(id,newToken(),...params(f));return byId(id);},
-    update(id,f,revision){const r=db.prepare('UPDATE frames SET name=?,fit=?,interval=?,enabled=?,source=?,albums=?,people=?,all_people=?,revision=revision+1 WHERE id=? AND revision=?').run(...params(f),id,revision);return r.changes?byId(id):null;},
+    create(f){const id=randomUUID();db.exec('BEGIN IMMEDIATE');try{db.prepare('INSERT INTO frames VALUES(?,?,?,?,?,?,?,?,?,?,1)').run(id,newToken(),...params(f));saveOptions(id,f.display);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}return byId(id);},
+    update(id,f,revision){let r;db.exec('BEGIN IMMEDIATE');try{r=db.prepare('UPDATE frames SET name=?,fit=?,interval=?,enabled=?,source=?,albums=?,people=?,all_people=?,revision=revision+1 WHERE id=? AND revision=?').run(...params(f),id,revision);if(r.changes)saveOptions(id,f.display);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}return r.changes?byId(id):null;},
     rotate(id,revision){const r=db.prepare('UPDATE frames SET token=?,revision=revision+1 WHERE id=? AND revision=?').run(newToken(),id,revision);return r.changes?byId(id):null;},
     provider:()=>db.prepare('SELECT * FROM provider WHERE id=1').get()??null,
     setProvider(origin,key,version){db.exec('BEGIN IMMEDIATE');try{

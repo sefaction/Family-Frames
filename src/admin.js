@@ -49,9 +49,25 @@ async function makeCard(frame,isNew,catalog,state,displayOrigin){
   const preview=el('div','No matching images','preview');
   const previewText=el('p','Saved display preview','muted small');card.append(preview,previewText);
   if(!isNew&&frame.enabled){
-    try{const token=frame.displayPath.slice('/display/'.length);const d=await api('/api/display/'+token);if(d.images.length){preview.textContent='';preview.style.backgroundImage='url("'+d.images[0]+'")';preview.style.backgroundSize=frame.fit;}}
+    try{const token=frame.displayPath.slice('/display/'.length);const d=await api('/api/display/'+token);if(d.images.length){preview.textContent='';preview.style.backgroundImage='url("'+d.images[0]+'")';preview.style.backgroundSize=frame.fit;
+      if(d.display?.clock){const clock=el('span',new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit',hour12:d.display.clockFormat!=='24h'}),'preview-clock');preview.append(clock);}
+      if(d.display&&(d.display.date||d.display.people||d.display.location||d.display.caption)){api('/api/photo-info/'+d.images[0].slice('/media/'.length)).then(m=>{const parts=[m.date,m.people?.join(', '),m.location,m.caption].filter(Boolean);if(parts.length)preview.append(el('span',parts.join(' | '),'preview-overlay'));}).catch(()=>{});}
+      }}
     catch{preview.textContent='Source unavailable';}
   }else preview.textContent=isNew?'Save to preview':'Frame disabled';
+  const appearance=frame.display||{clock:true,date:false,people:false,location:false,caption:false,transition:'fade',duration:800,backdrop:'blur',clockFormat:'12h',overlaySize:'medium'};
+  const appearanceFields=el('fieldset'),appearanceGrid=el('div',null,'appearance-options');
+  appearanceFields.append(el('legend','Display appearance'),el('p','Choose what appears on this frame. Photo date, names, locations and captions are off until you enable them.','muted small'),appearanceGrid);
+  const switches={};
+  for(const [id,text] of [['clock','Clock and current date'],['date','Photo capture date'],['people','Recognized people'],['location','Photo city, region and country'],['caption','Photo description']]){
+    const c=input('checkbox');c.checked=appearance[id];switches[id]=c;const l=el('label',null,'check-option');l.append(c,document.createTextNode(text));appearanceGrid.append(l);
+  }
+  const transition=select([['fade','Crossfade'],['slide','Slide'],['cut','Instant cut']],appearance.transition);
+  const duration=input('number',String(appearance.duration));duration.min='200';duration.max='2500';duration.step='100';duration.required=true;
+  const backdrop=select([['blur','Blurred photo backdrop'],['solid','Black backdrop']],appearance.backdrop);
+  const clockFormat=select([['12h','12-hour'],['24h','24-hour']],appearance.clockFormat);
+  const overlaySize=select([['small','Small'],['medium','Medium'],['large','Large']],appearance.overlaySize);
+  appearanceFields.append(label('Transition',transition),label('Transition duration (ms)',duration),label('Fit backdrop',backdrop),label('Clock format',clockFormat),label('Overlay text size',overlaySize));
   const form=el('form'),name=input('text',frame.name);name.required=true;name.maxLength=80;name.placeholder='e.g. Living room';
   const fit=select([['contain','Fit entire image'],['cover','Fill screen']],frame.fit);
   const interval=input('number',String(frame.interval));interval.min='2';interval.max='300';interval.required=true;
@@ -74,13 +90,13 @@ async function makeCard(frame,isNew,catalog,state,displayOrigin){
       holder.replaceChildren(label('Albums',albums),label('People',people));save.disabled=false;
     }catch(err){holder.replaceChildren(el('p',err.message,'status'));save.disabled=true;}
   }
-  form.append(label('Frame name',name),label('Image fit',fit),label('Seconds per image',interval),label('Library',source),sources,label('Frame enabled',enabled),controls,status);
+  form.append(label('Frame name',name),label('Image fit',fit),label('Seconds per image',interval),label('Library',source),sources,appearanceFields,label('Frame enabled',enabled),controls,status);
   card.append(form);await refreshSources(frame);
   source.onchange=()=>{all.checked=false;refreshSources({albums:[],people:[]});};
   fit.onchange=()=>{preview.style.backgroundSize=fit.value;previewText.textContent='Fit preview • save to apply';};
   form.addEventListener('submit',async e=>{
     e.preventDefault();save.disabled=true;
-    const payload={name:name.value,fit:fit.value,interval:Number(interval.value),enabled:enabled.checked,source:source.value,albums:picked(albums),people:picked(people),allPeople:all.checked,revision:frame.revision};
+    const payload={name:name.value,fit:fit.value,interval:Number(interval.value),enabled:enabled.checked,source:source.value,albums:picked(albums),people:picked(people),allPeople:all.checked,revision:frame.revision,display:{...Object.fromEntries(Object.entries(switches).map(([id,c])=>[id,c.checked])),transition:transition.value,duration:Number(duration.value),backdrop:backdrop.value,clockFormat:clockFormat.value,overlaySize:overlaySize.value}};
     try{await api(isNew?'/api/manage/frames':'/api/manage/frames/'+frame.id,isNew?'POST':'PUT',payload);await load();}
     catch(err){status.textContent=err.message;save.disabled=false;}
   });
