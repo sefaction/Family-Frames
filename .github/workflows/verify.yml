@@ -22,3 +22,29 @@ jobs:
       - run: npm test
       - run: docker build -t family-frames:verify .
       - run: docker run --rm --entrypoint npm family-frames:verify test
+      - name: Test Unraid non-root read-only container
+        run: docker run --rm --user 99:100 --read-only --tmpfs /tmp:rw,nosuid,size=32m --entrypoint node family-frames:verify --test
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact main image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image:sha-$GITHUB_SHA" -t "$image:main" .
+          docker run --rm --entrypoint npm "$image:sha-$GITHUB_SHA" test
+      - name: Authenticate to registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish tested image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker push "$image:sha-$GITHUB_SHA"
+          docker push "$image:main"

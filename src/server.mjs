@@ -29,8 +29,27 @@ const safeCompare=(a,b)=>timingSafeEqual(createHash('sha256').update(a).digest()
 const tokenRe=/^[0-9a-f]{48}$/;
 const sessionRe=/^[0-9a-f]{64}$/;
 const allowedHost=h=>/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(h||'');
+const privateIPv4=h=>{const v=h.split('.');if(v.length!==4||!v.every(x=>/^\d{1,3}$/.test(x)&&Number(x)<=255))return false;const a=Number(v[0]),b=Number(v[1]);return a===10||(a===192&&b===168)||(a===172&&b>=16&&b<=31);};
+function configuredOrigin(value){
+  if(!value)return null;
+  let u;try{u=new URL(value);}catch{throw Error('Invalid configured frame/admin origin');}
+  if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw Error('Configure only an HTTP(S) origin without path or credentials');
+  return u;
+}
+function adminPasswordFromConfig(){
+  const file=process.env.FRAME_ADMIN_PASSWORD_FILE;
+  if(file)return readFileSync(file,'utf8').trim();
+  return process.env.FRAME_ADMIN_PASSWORD||'';
+}
 const attachLink=f=>({id:f.id,name:f.name,fit:f.fit,interval:f.interval,enabled:f.enabled,source:f.source,albums:f.albums,people:f.people,allPeople:f.allPeople,revision:f.revision,displayPath:'/display/'+f.token});
-export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPassword=process.env.FRAME_ADMIN_PASSWORD||'',secureCookies=process.env.FRAME_COOKIE_SECURE==='true'}={}){
+export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPassword=adminPasswordFromConfig(),secureCookies=process.env.FRAME_COOKIE_SECURE==='true',adminOrigin=process.env.FRAME_ADMIN_ORIGIN||'',displayOrigin=process.env.FRAME_DISPLAY_ORIGIN||'',allowInsecureLanAdmin=process.env.FRAME_ALLOW_INSECURE_LAN_ADMIN==='true'}={}){
+  const adminAddress=configuredOrigin(adminOrigin),displayAddress=configuredOrigin(displayOrigin);
+  if(adminAddress?.protocol==='https:')secureCookies=true;
+  if(adminAddress?.protocol==='http:'&&!allowedHost(adminAddress.host)&&(!allowInsecureLanAdmin||!privateIPv4(adminAddress.hostname)))throw Error('Non-loopback HTTP administration requires explicit private-LAN opt-in');
+  if(adminAddress?.protocol==='http:'&&secureCookies)throw Error('Secure cookies require an HTTPS admin origin');
+  if(adminAddress&&!allowedHost(adminAddress.host)&&!adminPassword)throw Error('Remote administration requires a private admin password');
+  const managementHost=req=>adminAddress?req.headers.host===adminAddress.host:allowedHost(req.headers.host);
+  const managementOrigin=req=>adminAddress?adminAddress.origin:(secureCookies?'https://':'http://')+req.headers.host;
   if(adminPassword&&adminPassword.length<12)throw Error('FRAME_ADMIN_PASSWORD must be at least 12 characters');
   const store=openStore(dataDir), sessions=new Map(), cache=new Map();
   let failed=0,lockedUntil=0;
@@ -39,7 +58,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     const token=c?.slice(14);if(!token||!sessionRe.test(token))return null;
     const expire=sessions.get(token);if(!expire||expire<Date.now()){sessions.delete(token);return null;}return token;
   }
-  function admin(req){return adminPassword?Boolean(session(req)):!store.provider()&&allowedHost(req.headers.host);}
+  function admin(req){return managementHost(req)&&(adminPassword?Boolean(session(req)):!store.provider());}
   function providerClient(p){return immichClient(p.origin,decryptSecret(dataDir,p.key_cipher));}
   async function sourceCatalog(source){
     if(source==='demo')return demoCatalog;
@@ -71,14 +90,15 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     try{
       // Demo management is intentionally loopback-only. Live admin sessions over a non-loopback host require secure cookies and protected HTTPS termination.
       const path=new URL(req.url,'http://localhost').pathname;
-      if(!['GET','HEAD','OPTIONS'].includes(req.method)&&req.headers.origin&&req.headers.origin!==(secureCookies?'https://':'http://')+req.headers.host)
+      if(!['GET','HEAD','OPTIONS'].includes(req.method)&&req.headers.origin&&req.headers.origin!==managementOrigin(req))
         return json(res,403,{error:'Cross-origin request forbidden'});
       if(req.method==='GET'&&path==='/health')return json(res,200,{status:'ok',mode:adminPassword?'authenticated':'synthetic'});
       if(req.method==='GET'&&files[path]){const [file,type]=files[path];return send(res,200,readFileSync(new URL(file,import.meta.url)),type);}
+      if(req.method==='GET'&&path==='/'&&!managementHost(req))return json(res,404,{error:'Management is on a different origin'});
       if(req.method==='GET'&&path==='/')return html(res,render('Family Frames','<main class="dashboard"><header><p class="eyebrow">FRAME STUDIO</p><h1>Family Frames</h1><p>Manage your displays and their photo sources from one place.</p></header><section id="workspace" aria-live="polite">Loading…</section></main>','/admin.js'));
-      if(path==='/api/session'&&req.method==='GET')return json(res,200,{authenticated:admin(req),requiresLogin:Boolean(adminPassword),locked:!adminPassword&&Boolean(store.provider()),secure:secureCookies,liveConnectionEnabled:Boolean(adminPassword)});
+      if(path==='/api/session'&&req.method==='GET'){if(!managementHost(req))return json(res,404,{error:'Management is on a different origin'});return json(res,200,{authenticated:admin(req),requiresLogin:Boolean(adminPassword),locked:!adminPassword&&Boolean(store.provider()),secure:secureCookies,liveConnectionEnabled:Boolean(adminPassword),displayOrigin:displayAddress?.origin??null});}
       if(path==='/api/login'&&req.method==='POST'){
-        if(!adminPassword||(!secureCookies&&!allowedHost(req.headers.host)))return json(res,403,{error:'Admin login requires localhost or HTTPS configuration'});
+        if(!adminPassword||!managementHost(req))return json(res,403,{error:'Admin login requires localhost or HTTPS configuration'});
         if(Date.now()<lockedUntil)return json(res,429,{error:'Too many attempts; wait a minute'});
         const b=await readJson(req);
         if(typeof b.password!=='string'||!safeCompare(b.password,adminPassword)){
@@ -91,7 +111,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       }
       if(path==='/api/logout'&&req.method==='POST'){const s=session(req);if(s)sessions.delete(s);return json(res,200,{ok:true},{'Set-Cookie':cookie('',0)});}
       if(path.startsWith('/api/manage/')){
-        if(!admin(req)||(!secureCookies&&!allowedHost(req.headers.host)))return json(res,401,{error:'Admin authorization required'});
+        if(!admin(req))return json(res,401,{error:'Admin authorization required'});
         if(path==='/api/manage/connection'&&req.method==='GET'){const p=store.provider();return json(res,200,{connected:Boolean(p),origin:p?.origin??null,version:p?.version??null,liveEnabled:Boolean(adminPassword)});}
         if(path==='/api/manage/connection'&&req.method==='POST'){
           if(!adminPassword)return json(res,403,{error:'Configure a private FRAME_ADMIN_PASSWORD and restart before adding a live connection'});

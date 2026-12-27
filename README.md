@@ -31,3 +31,5 @@ The starter publishes only to localhost. The development GUI can connect to Immi
 - [Privacy and public-repository rules](SECURITY.md)
 
 Use GitHub issues and pull requests for development. Never put personal media, identifiers, credentials, or live server configuration into an issue, commit, or CI artifact.
+
+For Unraid deployments, see [Unraid installation and normal updates](docs/UNRAID.md).

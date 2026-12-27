@@ -40,10 +40,10 @@ async function load(){
   let liveCatalog;const catalog=async source=>source==='demo'?demo:(liveCatalog??=(api('/api/manage/catalog?source=immich')));
   const grid=el('section',null,'profiles');workspace.replaceChildren(header,connection,grid);
   let creating=false;
-  add.onclick=async()=>{if(creating)return;creating=true;add.disabled=true;const card=await makeCard({name:'',fit:'contain',interval:15,enabled:true,source:'demo',albums:[],people:[],allPeople:false},true,catalog,state);grid.prepend(card);card.querySelector('input').focus();const cancel=button('Cancel','secondary');cancel.onclick=()=>{card.remove();creating=false;add.disabled=false;};card.append(cancel);};
-  for(const frame of frames)grid.append(await makeCard(frame,false,catalog,state));
+  add.onclick=async()=>{if(creating)return;creating=true;add.disabled=true;const card=await makeCard({name:'',fit:'contain',interval:15,enabled:true,source:'demo',albums:[],people:[],allPeople:false},true,catalog,state,session.displayOrigin);grid.prepend(card);card.querySelector('input').focus();const cancel=button('Cancel','secondary');cancel.onclick=()=>{card.remove();creating=false;add.disabled=false;};card.append(cancel);};
+  for(const frame of frames)grid.append(await makeCard(frame,false,catalog,state,session.displayOrigin));
 }
-async function makeCard(frame,isNew,catalog,state){
+async function makeCard(frame,isNew,catalog,state,displayOrigin){
   const card=el('article',null,'card'),title=el('h2',isNew?'Create frame':frame.name),badge=el('span',isNew?'New':frame.enabled?'Enabled':'Disabled','badge '+(frame.enabled?'success':''));
   const top=el('div',null,'card-heading');top.append(title,badge);card.append(top);
   const preview=el('div','No matching images','preview');
@@ -85,9 +85,9 @@ async function makeCard(frame,isNew,catalog,state){
     catch(err){status.textContent=err.message;save.disabled=false;}
   });
   if(!isNew){
-    const share=el('div',null,'share'),url=input('url',location.origin+frame.displayPath);url.readOnly=true;
+    const share=el('div',null,'share'),url=input('url',(displayOrigin||location.origin)+frame.displayPath);url.readOnly=true;
     const copy=button('Copy URL','secondary');copy.onclick=async()=>{try{await navigator.clipboard.writeText(url.value);copy.textContent='Copied';}catch{url.select();copy.textContent='Select and copy';}};
-    const link=el('a','Open display','link');link.href=frame.displayPath;link.target='_blank';link.rel='noopener';
+    const link=el('a','Open display','link');link.href=(displayOrigin||location.origin)+frame.displayPath;link.target='_blank';link.rel='noopener';
     const rotate=button('Regenerate URL','secondary');rotate.onclick=async()=>{if(!window.confirm('This invalidates the old frame URL immediately. Continue?'))return;try{await api('/api/manage/frames/'+frame.id+'/rotate','POST',{revision:frame.revision});await load();}catch(err){status.textContent=err.message;}};
     share.append(label('Unique display URL',url),copy,link,rotate);card.append(share);
   }

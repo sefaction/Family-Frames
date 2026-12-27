@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
-import {createServer} from 'node:http';
+import {createServer,request as httpRequest} from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import {createApp} from '../src/server.mjs';
 
@@ -109,4 +109,22 @@ test('authenticated read-only Immich connection, catalog, strict filtered source
     assert.equal((await locked('/api/manage/frames')).status,401);
     assert.deepEqual((await(await locked(displayApi(rotated))).json()).images,[]);
   }finally{if(server)await server.close();await provider.close();await target.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('non-loopback HTTP admin requires explicit private LAN opt-in; separate display origin cannot manage',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'family-frames-deploy-'));let server;
+  try{
+    assert.throws(()=>createApp({dataDir:dir,adminPassword:password,adminOrigin:'http://192.168.1.20:8765'}),/explicit private-LAN opt-in/);
+    assert.throws(()=>createApp({dataDir:dir,adminPassword:password,adminOrigin:'http://192.168.example.invalid:8765',allowInsecureLanAdmin:true}),/explicit private-LAN opt-in/);
+    server=await listening(createApp({dataDir:dir,adminPassword:password,adminOrigin:'http://192.168.1.20:8765',displayOrigin:'http://192.168.1.20:8766',allowInsecureLanAdmin:true}));
+    const hostReq=(path,method='GET',body,headers={})=>new Promise((resolve,reject)=>{const r=httpRequest(server.url+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...headers}},res=>{let s='';res.on('data',c=>s+=c);res.on('end',()=>resolve({status:res.statusCode,headers:{get:n=>res.headers[n]?.[0]??null},json:async()=>JSON.parse(s)}));});r.on('error',reject);r.end(body?JSON.stringify(body):undefined);});
+    const req=hostReq;
+    assert.equal((await req('/api/session','GET',undefined,{Host:'192.168.1.20:8766'})).status,404);
+    assert.equal((await req('/api/login','POST',{password},{Host:'192.168.1.20:8766'})).status,403);
+    const login=await req('/api/login','POST',{password},{Host:'192.168.1.20:8765',Origin:'http://192.168.1.20:8765'});
+    assert.equal(login.status,200);
+    const cookie=login.headers.get('set-cookie').split(';')[0];const auth=(p,m,b,h)=>hostReq(p,m,b,{...h,Cookie:cookie});
+    assert.equal((await auth('/api/manage/frames','GET',undefined,{Host:'192.168.1.20:8766'})).status,401);
+    const s=await(await auth('/api/session','GET',undefined,{Host:'192.168.1.20:8765'})).json();assert.equal(s.displayOrigin,'http://192.168.1.20:8766');
+  }finally{if(server)await server.close();await rm(dir,{recursive:true,force:true});}
 });
