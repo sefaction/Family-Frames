@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+data
+.env*
+*.db*
+*.sqlite*
+*.log
+cache
+photos
+assets/private
+config.local.*
+compose.override.yml
+docker-compose.override.yml

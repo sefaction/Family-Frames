@@ -1,0 +1,12 @@
+services:
+  frames:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - frame-data:/app/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  frame-data:
