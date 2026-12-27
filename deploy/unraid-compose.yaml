@@ -1,0 +1,26 @@
+services:
+  family-frames:
+    image: ${FAMILY_FRAMES_IMAGE:-ghcr.io/sefaction/family-frames:main}
+    pull_policy: always
+    container_name: family-frames
+    user: "${PUID:-99}:${PGID:-100}"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8765
+      DATA_DIR: /app/data
+      FRAME_ADMIN_PASSWORD_FILE: /app/data/admin-password
+      FRAME_ADMIN_ORIGIN: "${FRAME_ADMIN_ORIGIN:?Set private admin origin}"
+      FRAME_DISPLAY_ORIGIN: "${FRAME_DISPLAY_ORIGIN:?Set private display origin}"
+      FRAME_ALLOW_INSECURE_LAN_ADMIN: "${FRAME_ALLOW_INSECURE_LAN_ADMIN:-false}"
+    ports:
+      - "${FAMILY_FRAMES_BIND_IP:-127.0.0.1}:${FAMILY_FRAMES_PORT:-8765}:8765"
+    volumes:
+      - /mnt/user/appdata/family-frames:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

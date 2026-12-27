@@ -1,34 +1,96 @@
-const root=document.getElementById('profiles');
-const el=(tag,text,cls)=>{const e=document.createElement(tag); if(text)e.textContent=text;if(cls)e.className=cls;return e;};
-async function load(){
-  const response=await fetch('/api/profiles'); if(!response.ok)throw Error('Could not load profiles');
-  const profiles=await response.json(); root.replaceChildren();
-  profiles.forEach(profile=>{
-    const card=el('article',null,'card');
-    const heading=el('h2',profile.id==='empty'?'Empty demo': 'Demo '+profile.id);
-    const preview=el('div',profile.images.length?'':'No matching images','preview');
-    if(profile.images.length)preview.style.backgroundImage='url("'+profile.images[0]+'")';
-    const form=el('form');
-    const fitLabel=el('label','Image fit'),fit=el('select');
-    ['contain','cover'].forEach(v=>{const o=el('option',v==='contain'?'Fit entire image':'Fill screen');o.value=v;fit.append(o);});
-    fit.value=profile.fit;fitLabel.append(fit);
-    const intervalLabel=el('label','Seconds per image'),interval=el('input');interval.type='number';interval.min='2';interval.max='300';interval.required=true;interval.value=profile.interval;intervalLabel.append(interval);
-    const status=el('p','','status');status.setAttribute('role','status');
-    const updatePreview=()=>{preview.style.backgroundSize=fit.value;status.textContent='Unsaved settings';};
-    preview.style.backgroundSize=profile.fit;
-    fit.addEventListener('change',updatePreview);interval.addEventListener('input',updatePreview);
-    const save=el('button','Save settings');save.type='submit';
-    const link=el('a','Open display');link.href='/frame/'+profile.id;link.target='_blank';link.rel='noopener';
-    form.append(fitLabel,intervalLabel,save,link,status);
-    form.addEventListener('submit',async ev=>{
-      ev.preventDefault();save.disabled=true;
-      try{
-        const r=await fetch('/api/frame/'+profile.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({fit:fit.value,interval:Number(interval.value)})});
-        const j=await r.json();if(!r.ok)throw Error(j.error);
-        status.textContent='Saved for this frame';
-      }catch(err){status.textContent=err.message;}finally{save.disabled=false;}
-    });
-    card.append(heading,preview,form);root.append(card);
-  });
+const workspace=document.getElementById('workspace');
+const el=(tag,text,cls)=>{const x=document.createElement(tag);if(text!==undefined&&text!==null)x.textContent=text;if(cls)x.className=cls;return x;};
+async function api(path,method='GET',body){
+  const r=await fetch(path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
+  const j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j;
 }
-load().catch(err=>{root.textContent=err.message;});
+function label(text,control){const l=el('label',text);l.append(control);return l;}
+const button=(text,cls)=>{const b=el('button',text,cls);b.type='button';return b;};
+function input(type,value=''){const i=el('input');i.type=type;i.value=value;return i;}
+function select(options,value){const s=el('select');for(const [v,n] of options){const o=el('option',n);o.value=v;s.append(o);}s.value=value;return s;}
+const multi=(options,values)=>{const s=el('select');s.multiple=true;s.size=Math.min(5,Math.max(2,options.length));for(const o of options){const x=el('option',o.name);x.value=o.id;x.selected=values.includes(o.id);s.append(x);}return s;};
+const picked=s=>Array.from(s.selectedOptions,x=>x.value);
+async function login(){
+  workspace.replaceChildren();const form=el('form',null,'panel login'),pass=input('password');pass.required=true;pass.autocomplete='current-password';const submit=el('button','Unlock settings');submit.type='submit';const status=el('p','','status');status.setAttribute('role','status');form.append(el('h2','Admin sign-in'),label('Password',pass),submit,status);workspace.append(form);form.addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login','POST',{password:pass.value});pass.value='';await load();}catch(err){status.textContent=err.message;}});pass.focus();
+}
+async function load(){
+  const session=await api('/api/session');if(session.locked){workspace.textContent='Live configuration is locked. Restore FRAME_ADMIN_PASSWORD and restart on the private server.';return;}if(!session.authenticated)return login();
+  const [state,frames,demo]=await Promise.all([api('/api/manage/connection'),api('/api/manage/frames'),api('/api/manage/catalog?source=demo')]);
+  const header=el('section',null,'toolbar'), count=el('p',frames.length+' configured frames','muted'),add=button('+ New frame','primary');
+  header.append(count,add);
+  if(session.requiresLogin){const logout=button('Sign out','secondary');logout.onclick=async()=>{await api('/api/logout','POST',{});await load();};header.append(logout);}
+  const connection=el('section',null,'panel connection');
+  const badge=el('span',state.connected?'Connected • '+state.version:'Not connected','badge '+(state.connected?'success':''));
+  connection.append(el('h2','Immich connection'),badge,el('p',session.liveConnectionEnabled?'Connect a self-hosted Immich server with a read-only API key. The key is kept on the server.':'Synthetic mode. Configure FRAME_ADMIN_PASSWORD in the private server environment before enabling a live connection.','muted'));
+  if(session.liveConnectionEnabled){
+    const form=el('form',null,'connection-form'),url=input('url',state.origin||''),key=input('password');url.placeholder='https://immich.example.internal';url.required=true;key.required=true;key.autocomplete='off';key.placeholder='Read-only API key';const save=el('button','Test & save connection','primary');save.type='submit';const status=el('p','','status');status.setAttribute('role','status');
+    form.append(label('Final server URL',url),label('API key (never displayed after saving)',key),save,status);
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();if(state.connected&&!window.confirm('Replace this connection? Existing Immich source selections will be cleared to avoid using photos from the wrong server.'))return;
+      save.disabled=true;status.textContent='Verifying version and source catalog…';
+      try{const r=await api('/api/manage/connection','POST',{url:url.value,key:key.value});key.value='';status.textContent='Connected: '+r.albumCount+' albums and '+r.peopleCount+' named people';await load();}
+      catch(err){status.textContent=err.message;}finally{key.value='';save.disabled=false;}
+    });connection.append(form);
+  }
+  if(!session.liveConnectionEnabled){
+    const form=el('div',null,'connection-form'),url=input('url'),key=input('password');url.placeholder='https://immich.example.internal';key.placeholder='Read-only API key';url.disabled=true;key.disabled=true;
+    const locked=button('Test & save connection','primary');locked.disabled=true;
+    form.append(label('Final server URL',url),label('API key',key),locked);connection.append(form);
+  }
+  let liveCatalog;const catalog=async source=>source==='demo'?demo:(liveCatalog??=(api('/api/manage/catalog?source=immich')));
+  const grid=el('section',null,'profiles');workspace.replaceChildren(header,connection,grid);
+  let creating=false;
+  add.onclick=async()=>{if(creating)return;creating=true;add.disabled=true;const card=await makeCard({name:'',fit:'contain',interval:15,enabled:true,source:'demo',albums:[],people:[],allPeople:false},true,catalog,state,session.displayOrigin);grid.prepend(card);card.querySelector('input').focus();const cancel=button('Cancel','secondary');cancel.onclick=()=>{card.remove();creating=false;add.disabled=false;};card.append(cancel);};
+  for(const frame of frames)grid.append(await makeCard(frame,false,catalog,state,session.displayOrigin));
+}
+async function makeCard(frame,isNew,catalog,state,displayOrigin){
+  const card=el('article',null,'card'),title=el('h2',isNew?'Create frame':frame.name),badge=el('span',isNew?'New':frame.enabled?'Enabled':'Disabled','badge '+(frame.enabled?'success':''));
+  const top=el('div',null,'card-heading');top.append(title,badge);card.append(top);
+  const preview=el('div','No matching images','preview');
+  const previewText=el('p','Saved display preview','muted small');card.append(preview,previewText);
+  if(!isNew&&frame.enabled){
+    try{const token=frame.displayPath.slice('/display/'.length);const d=await api('/api/display/'+token);if(d.images.length){preview.textContent='';preview.style.backgroundImage='url("'+d.images[0]+'")';preview.style.backgroundSize=frame.fit;}}
+    catch{preview.textContent='Source unavailable';}
+  }else preview.textContent=isNew?'Save to preview':'Frame disabled';
+  const form=el('form'),name=input('text',frame.name);name.required=true;name.maxLength=80;name.placeholder='e.g. Living room';
+  const fit=select([['contain','Fit entire image'],['cover','Fill screen']],frame.fit);
+  const interval=input('number',String(frame.interval));interval.min='2';interval.max='300';interval.required=true;
+  const source=select([['demo','Synthetic sample library'],['immich','Immich library']],frame.source);
+  source.querySelector('option[value="immich"]').disabled=!state.connected;
+  const enabled=input('checkbox');enabled.checked=frame.enabled;
+  const all=input('checkbox');all.checked=frame.allPeople;
+  const sources=el('fieldset'),legend=el('legend','Photo sources'),sourceHelp=el('p','Select any album or named person. All selected people must match if that option is enabled. No selection means no photos.','muted small');
+  sources.append(legend,sourceHelp);
+  const holder=el('div');sources.append(holder,label('Require all selected people',all));
+  let albums,people;
+  const save=el('button',isNew?'Create frame':'Save changes','primary');save.type='submit';
+  const status=el('p','','status');status.setAttribute('role','status');
+  const controls=el('div',null,'actions');controls.append(save);
+  async function refreshSources(values){
+    save.disabled=true;holder.replaceChildren(el('p','Loading sources…'));
+    try{
+      const c=await catalog(source.value);
+      albums=multi(c.albums,values.albums);people=multi(c.people,values.people);
+      holder.replaceChildren(label('Albums',albums),label('People',people));save.disabled=false;
+    }catch(err){holder.replaceChildren(el('p',err.message,'status'));save.disabled=true;}
+  }
+  form.append(label('Frame name',name),label('Image fit',fit),label('Seconds per image',interval),label('Library',source),sources,label('Frame enabled',enabled),controls,status);
+  card.append(form);await refreshSources(frame);
+  source.onchange=()=>{all.checked=false;refreshSources({albums:[],people:[]});};
+  fit.onchange=()=>{preview.style.backgroundSize=fit.value;previewText.textContent='Fit preview • save to apply';};
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();save.disabled=true;
+    const payload={name:name.value,fit:fit.value,interval:Number(interval.value),enabled:enabled.checked,source:source.value,albums:picked(albums),people:picked(people),allPeople:all.checked,revision:frame.revision};
+    try{await api(isNew?'/api/manage/frames':'/api/manage/frames/'+frame.id,isNew?'POST':'PUT',payload);await load();}
+    catch(err){status.textContent=err.message;save.disabled=false;}
+  });
+  if(!isNew){
+    const share=el('div',null,'share'),url=input('url',(displayOrigin||location.origin)+frame.displayPath);url.readOnly=true;
+    const copy=button('Copy URL','secondary');copy.onclick=async()=>{try{await navigator.clipboard.writeText(url.value);copy.textContent='Copied';}catch{url.select();copy.textContent='Select and copy';}};
+    const link=el('a','Open display','link');link.href=(displayOrigin||location.origin)+frame.displayPath;link.target='_blank';link.rel='noopener';
+    const rotate=button('Regenerate URL','secondary');rotate.onclick=async()=>{if(!window.confirm('This invalidates the old frame URL immediately. Continue?'))return;try{await api('/api/manage/frames/'+frame.id+'/rotate','POST',{revision:frame.revision});await load();}catch(err){status.textContent=err.message;}};
+    share.append(label('Unique display URL',url),copy,link,rotate);card.append(share);
+  }
+  return card;
+}
+load().catch(err=>{workspace.textContent=err.message;});
