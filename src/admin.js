@@ -110,6 +110,47 @@ function settings(session,state){
   const toggle=button('Change password','secondary');
   dialog.append(el('h3','Account'),toggle,passwordPanel(toggle,session.secure));
 }
+async function recentPhotos(frame){
+  const dialog=panel('Recently shown');
+  dialog.classList.add('history');
+  const note=el('p','Loading recent photos…');
+  note.setAttribute('role','status');
+  dialog.append(el('h3',frame.name),note);
+  const base='/api/manage/frames/'+frame.id+'/history';
+  try{
+    const rows=await api(base);
+    if(!dialog.open)return;
+    if(!rows.length){
+      note.textContent='No photos reported yet. Open or refresh the display to start recording.';
+      return;
+    }
+    note.textContent='Last '+rows.length+' distinct photos reported by this frame. Select a photo for a larger view.';
+    const grid=el('div',null,'recent-grid');
+    dialog.append(grid);
+    for(const row of rows){
+      const when=new Date(row.shownAt).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+      const tile=button('','recent-photo'),photo=el('img');
+      photo.alt='';photo.loading='lazy';
+      photo.onerror=()=>{
+        tile.disabled=true;
+        photo.replaceWith(el('span','Unavailable'));
+      };
+      photo.src=base+'/'+row.seq;
+      tile.append(photo,el('span',when));
+      tile.onclick=()=>{
+        const expanded=tile.getAttribute('aria-expanded')==='true';
+        for(const other of grid.children){
+          other.hidden=!expanded&&other!==tile;
+          other.setAttribute('aria-expanded',String(!expanded&&other===tile));
+        }
+        note.textContent=expanded?'Select a photo for a larger view.':'Select again to return to recent photos.';
+        dialog.scrollTop=0;
+      };
+      grid.append(tile);
+    }
+  }catch(err){note.textContent=err.message;}
+}
+
 function pairing(frame,origin,created=false){
   const dialog=panel(created?'3 of 3 · Pair your frame':'Pairing');
   const url=input('url',(origin||location.origin)+frame.displayPath);
@@ -240,7 +281,10 @@ async function load(message='',pairId=null,created=false){
       title.append(el('h2',frame.name),el('p',summary.join(' · ')));
       top.append(title,edit);
       const bottom=el('div',null,'bar foot');
-      bottom.append(view.note,action('Pairing',()=>pairing(frame,session.displayOrigin),'plain'));
+      const actions=el('div',null,'actions');
+      if(frame.enabled)actions.append(action('History',()=>recentPhotos(frame),'plain'));
+      actions.append(action('Pairing',()=>pairing(frame,session.displayOrigin),'plain'));
+      bottom.append(view.note,actions);
       const media=el('div',null,'media');
       media.append(view.box,el('span',frame.enabled?'Enabled':'Disabled','badge'));
       card.append(media,top,bottom);

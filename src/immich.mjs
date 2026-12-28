@@ -63,15 +63,20 @@ export function immichClient(base,key){
     }
     throw Error('People catalog exceeds safe pagination limit');
   }
-  async function select(albums,people,allPeople){
+  async function select(albums,people,allPeople,exactId){
     const or=[];
     if(albums.length)or.push({albumIds:{any:albums}});
     if(people.length)or.push({personIds:{[allPeople?'all':'any']:people}});
     if(!or.length)return [];
-    const result=await request('/search/random',{size:60,filter:{type:{eq:'IMAGE'},visibility:{eq:'timeline'},or}});
+    const filter={type:{eq:'IMAGE'},visibility:{eq:'timeline'},or};
+    if(exactId){
+      if(!uuid.test(exactId))return [];
+      filter.id={eq:exactId};
+    }
+    const result=await request('/search/random',{size:exactId?1:60,filter});
     if(!Array.isArray(result))throw Error('Unexpected search result');
     // Only IDs of image assets returned by the exact restricted search leave this adapter.
-    return [...new Set(result.filter(a=>uuid.test(a.id)&&a.type==='IMAGE'&&a.visibility!=='locked'&&a.visibility!=='hidden'&&a.visibility!=='archive').map(a=>a.id))];
+    return [...new Set(result.filter(a=>uuid.test(a.id)&&(!exactId||a.id===exactId)&&!a.isTrashed&&a.type==='IMAGE'&&a.visibility!=='locked'&&a.visibility!=='hidden'&&a.visibility!=='archive').map(a=>a.id))];
   }
   return {origin,version,catalog,select,details:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id);},thumbnail:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id+'/thumbnail?size=preview',null,true);}};
 }

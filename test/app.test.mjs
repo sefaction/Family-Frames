@@ -79,7 +79,7 @@ test('legacy migration, independently managed persistent frame URLs, media isola
   }finally{if(server)await server.close();await rm(dir,{recursive:true,force:true});}
 });
 test('authenticated read-only Immich connection, catalog, strict filtered source and thumbnail authorization',async()=>{
-  const requests=[];let redirects=0;
+  const requests=[];let redirects=0,stillAllowed=true;
   const target=await listening(createServer((req,res)=>{redirects++;res.end('unexpected');}));
   const provider=await listening(createServer(async(req,res)=>{
     const u=new URL(req.url,'http://localhost');requests.push({path:u.pathname,method:req.method,key:req.headers['x-api-key']});
@@ -92,6 +92,11 @@ test('authenticated read-only Immich connection, catalog, strict filtered source
       const chunks=[];for await(const c of req)chunks.push(c);
       const body=JSON.parse(Buffer.concat(chunks).toString());assert.equal(body.filter.type.eq,'IMAGE');assert.equal(body.filter.visibility.eq,'timeline');
       assert.ok(body.filter.or.length>0);const branches=body.filter.or;
+      if(body.filter.id){
+        assert.deepEqual(body.filter.id,{eq:xID});assert.equal(body.size,1);
+        assert.deepEqual(branches,[{albumIds:{any:[aID]}},{personIds:{any:[pID]}}]);
+        if(!stillAllowed)return json([]);
+      }
       return json(branches[0].albumIds?.any.includes(aID)?[{id:xID,type:'IMAGE',visibility:'timeline'}]:[{id:yID,type:'IMAGE',visibility:'timeline'}]);
     }
     if(u.pathname==='/api/assets/'+xID)return json({id:xID,type:'IMAGE',visibility:'timeline',localDateTime:'2021-08-09T14:00:00.000Z',ownerId:'private-owner',originalPath:'/private/not-a-photo-path',exifInfo:{city:'Sample City',state:'Sample State',country:'Sample Country',latitude:12.34,longitude:56.78,description:'Synthetic caption'},people:[{id:pID,name:'Sample Person'},{id:'hidden',name:'Hidden Person',isHidden:true}]});
@@ -165,6 +170,12 @@ test('non-loopback HTTP admin requires explicit private LAN opt-in; separate dis
     assert.equal(login.status,200);
     const cookie=login.headers.get('set-cookie').split(';')[0];const auth=(p,m,b,h)=>hostReq(p,m,b,{...h,Cookie:cookie});
     assert.equal((await auth('/api/manage/frames','GET',undefined,{Host:'192.168.1.20:8766'})).status,401);
+    const [frame]=await(await auth('/api/manage/frames','GET',undefined,{Host:'192.168.1.20:8765'})).json();
+    const report='/api/shown/'+frame.displayPath.split('/').pop();
+    const body={asset:'dawn',revision:frame.revision};
+    const player={Host:'192.168.1.20:8766',Origin:'http://192.168.1.20:8766'};
+    assert.equal((await hostReq(report,'POST',body,player)).status,200);
+    assert.equal((await hostReq(report,'POST',body,{...player,Origin:'http://192.168.1.20:8765'})).status,403);
     const s=await(await auth('/api/session','GET',undefined,{Host:'192.168.1.20:8765'})).json();assert.equal(s.displayOrigin,'http://192.168.1.20:8766');
   }finally{if(server)await server.close();await rm(dir,{recursive:true,force:true});}
 });

@@ -96,11 +96,57 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     const entry={ids,revision:frame.revision,providerRevision:p.revision,until:Date.now()+60000};
     cache.set(frame.id,entry);return entry;
   }
+  async function history(req,res,id,seq){
+    const frame=store.byId(id);
+    const missing=()=>json(res,404,{error:'History unavailable'});
+    if(!frame?.enabled)return missing();
+    const rows=store.playback.recent(id);
+    if(!seq)return json(res,200,rows.map(row=>({shownAt:row.shown_at,seq:row.seq})));
+    const row=rows.find(item=>item.seq===Number(seq));
+    if(!row)return missing();
+    if(frame.source==='demo'){
+      if(!demoSelection(frame).includes(row.asset))return missing();
+      return send(res,200,demoLandscape(row.asset),'image/svg+xml');
+    }
+    // A previous appearance never authorizes a photo. Recheck the exact
+    // selection even after the random playback batch rotates out of cache.
+    const p=store.provider();
+    if(!p||!adminPassword)return missing();
+    const current=()=>admin(req)&&assertCurrent(frame,p.revision)&&
+      store.playback.recent(id).some(item=>item.seq===row.seq);
+    try{
+      const provider=providerClient(p);
+      const ids=await provider.select(frame.albums,frame.people,frame.allPeople,row.asset);
+      if(!ids.includes(row.asset)||!current())return missing();
+      const image=await provider.thumbnail(row.asset);
+      if(!current())return missing();
+      return send(res,200,image.bytes,image.type);
+    }catch{return missing();}
+  }
   const cookie=(value,maxAge)=>'frame_session='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+maxAge+(secureCookies?'; Secure':'');
   const server=createServer(async(req,res)=>{
     try{
       // Demo management is intentionally loopback-only. Live admin sessions over a non-loopback host require secure cookies and protected HTTPS termination.
       const path=new URL(req.url,'http://localhost').pathname;
+      const shown=path.match(/^\/api\/shown\/([0-9a-f]{48})$/);
+      if(shown&&req.method==='POST'){
+        // Only the display's own origin may report. This never grants management access.
+        const origin=displayAddress?.origin||managementOrigin(req);
+        if(req.headers.origin!==origin||req.headers.host!==new URL(origin).host||
+           (!displayAddress&&!managementHost(req)))return json(res,403,{error:'Invalid player origin'});
+        const body=await readJson(req);
+        const frame=store.byToken(shown[1]);
+        if(!frame||frame.revision!==body?.revision)return json(res,404,{error:'Frame unavailable'});
+        // Only accept a member of a batch already served to this frame. Never
+        // make a provider request in response to a playback report.
+        const cached=cache.get(frame.id);
+        const batch=frame.source==='demo'?demoSelection(frame):
+          cached?.revision===frame.revision&&cached.until>Date.now()&&
+          cached.providerRevision===store.provider()?.revision?cached.ids:[];
+        if(!batch.includes(body.asset))return json(res,404,{error:'Photo unavailable'});
+        store.playback.shown(frame.id,body.asset);
+        return json(res,200,{ok:true});
+      }
       if(!['GET','HEAD','OPTIONS'].includes(req.method)&&req.headers.origin&&req.headers.origin!==managementOrigin(req))
         return json(res,403,{error:'Cross-origin request forbidden'});
       if(req.method==='GET'&&path==='/health')return json(res,200,{status:'ok',mode:adminPassword?'authenticated':'synthetic'});
@@ -172,6 +218,8 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           if(!admin(req))return json(res,401,{error:'Admin authorization required'});
           return json(res,201,attachLink(store.create(f)));
         }
+        const recent=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/history(?:\/(\d+))?$/);
+        if(recent&&req.method==='GET')return await history(req,res,recent[1],recent[2]);
         const m=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})(\/rotate)?$/);
         if(m){
           const old=store.byId(m[1]);if(!old)return json(res,404,{error:'Frame not found'});
@@ -201,7 +249,9 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         const frame=store.byToken(display[1]);if(!frame)return json(res,404,{error:'Frame not found or disabled'});
         try{
           const data=await getAssets(frame);if(!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Frame changed'});
-          return json(res,200,{fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:data.ids.map(id=>'/media/'+frame.token+'/'+id)});
+          const smart=new URL(req.url,'http://localhost').searchParams.get('smart')==='1';
+          const ids=smart?store.playback.order(frame.id,data.ids):data.ids;
+          return json(res,200,{fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
         }catch{return json(res,503,{error:'Selected photo source is unavailable'});}
       }
       const meta=path.match(/^\/api\/photo-info\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);

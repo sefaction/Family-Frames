@@ -66,9 +66,57 @@
       setTimeout(function(){if(old.parentNode===stage&&old!==active)stage.removeChild(old);},duration+80);}
     updateInfo(url,++displayGeneration);
   }
+  var back=[],forward=[],recent=[],failed=[];
+  function report(url,c){
+    // Fire and forget. Older displays must keep playing even if history is offline.
+    try{
+      var xhr=new XMLHttpRequest();
+      xhr.open('POST','/api/shown/'+token,true);
+      xhr.timeout=5000;
+      xhr.setRequestHeader('Content-Type','application/json');
+      xhr.send(JSON.stringify({asset:url.slice(url.lastIndexOf('/')+1),revision:c.revision}));
+    }catch(e){}
+  }
+  function markFailed(url){
+    failed.push({url:url,until:Date.now()+60000});
+    if(failed.length>60)failed.shift();
+  }
+  function choose(images,direction){
+    failed=failed.filter(function(item){return (!current||item.until>Date.now())&&images.indexOf(item.url)!==-1;});
+    var skip=failed.map(function(item){return item.url;});
+    if(skip.length===images.length){failed=[];skip=[];}
+    var trail=direction<0?back:forward;
+    while(trail.length){
+      var url=trail[trail.length-1];
+      if(url!==current&&images.indexOf(url)!==-1&&skip.indexOf(url)===-1)return url;
+      trail.pop();
+    }
+    // The server puts unplayed and least-recently-shown photos first.
+    // Break ties locally when a report was dropped or is still in flight.
+    var best='',score=Infinity;
+    for(var i=0;i<images.length;i++){
+      var candidate=images[i],rank=recent.indexOf(candidate);
+      if(candidate===current||skip.indexOf(candidate)!==-1)continue;
+      if(direction<0&&i===images.length-1)return candidate;
+      if(rank<score){score=rank;best=candidate;}
+    }
+    return best||(images.indexOf(current)!==-1?current:images[0]);
+  }
+  function remember(old,url,direction){
+    var trail=direction<0?back:forward,opposite=direction<0?forward:back;
+    if(trail[trail.length-1]===url)trail.pop();
+    if(old&&old!==url){
+      opposite.push(old);
+      if(opposite.length>20)opposite.shift();
+    }
+    var pos=recent.indexOf(url);
+    if(pos!==-1)recent.splice(pos,1);
+    recent.push(url);
+    if(recent.length>60)recent.shift();
+  }
   function load(direction){
     clearTimeout(timer);var generation=++seq;
-    request('/api/display/'+token,function(status,c){
+    request('/api/display/'+token+'?smart=1',function(status,c){
       if(generation!==seq)return;
       if(status!==200||!c||!Array.isArray(c.images)){
         config=null;neutral(status===404?'Frame link expired or disabled':'Source unavailable. Reconnecting.');schedule(4000);return;
@@ -76,15 +124,15 @@
       var oldConfig=config,old=current;config=c;
       box.setAttribute('data-overlay-size',options(c).overlaySize||'medium');updateClock();
       if(!c.images.length){neutral('No matching images');schedule(4000);return;}
-      if(oldConfig&&oldConfig.revision!==c.revision){neutral('Updating frame.');old='';}
+      if(oldConfig&&oldConfig.revision!==c.revision){neutral('Updating frame.');old='';back=[];forward=[];recent=[];failed=[];}
       var index=c.images.indexOf(old);
       if(direction===0&&index!==-1){schedule(paused?4000:Math.min(4000,Math.max(50,nextDue-Date.now())));return;}
-      var next=c.images[index===-1?0:(index+direction+c.images.length)%c.images.length];
+      var next=choose(c.images,direction);
       if(next===current&&active){hold(c);return;}
-      var img=new Image(),deadline=setTimeout(function(){if(generation===seq){seq++;neutral('Image unavailable. Reconnecting.');schedule(4000);}},10000);
+      var img=new Image(),deadline=setTimeout(function(){if(generation===seq){seq++;markFailed(next);neutral('Image unavailable. Reconnecting.');schedule(4000);}},10000);
       img.alt='';
-      img.onload=function(){clearTimeout(deadline);if(generation!==seq)return;present(img,next,c);hold(c);};
-      img.onerror=function(){clearTimeout(deadline);if(generation!==seq)return;neutral('Image unavailable. Reconnecting.');schedule(4000);};
+      img.onload=function(){clearTimeout(deadline);if(generation!==seq)return;present(img,next,c);remember(old,next,direction);report(next,c);hold(c);};
+      img.onerror=function(){clearTimeout(deadline);if(generation!==seq)return;markFailed(next);neutral('Image unavailable. Reconnecting.');schedule(4000);};
       img.src=next;
     });
   }
