@@ -8,8 +8,6 @@ function label(text,control){const l=el('label',text);l.append(control);return l
 const button=(text,cls)=>{const b=el('button',text,cls);b.type='button';return b;};
 function input(type,value=''){const i=el('input');i.type=type;i.value=value;return i;}
 function select(options,value){const s=el('select');for(const [v,n] of options){const o=el('option',n);o.value=v;s.append(o);}s.value=value;return s;}
-const multi=(options,values)=>{const s=el('select');s.multiple=true;s.size=Math.min(5,Math.max(2,options.length));for(const o of options){const x=el('option',o.name);x.value=o.id;x.selected=values.includes(o.id);s.append(x);}return s;};
-const picked=s=>Array.from(s.selectedOptions,x=>x.value);
 function passwordPanel(toggle,secure){
   const form=el('form',null,'panel password-panel');
   form.id='change-password';form.hidden=true;
@@ -47,6 +45,7 @@ function passwordPanel(toggle,secure){
         currentPassword:current.value,newPassword:next.value,confirmPassword:confirm.value
       });
       form.reset();
+      form.closest('dialog')?.close();
       await login('Password changed. Sign in with your new password.');
     }catch(err){
       current.value='';status.textContent=err.message;current.focus();
@@ -55,108 +54,406 @@ function passwordPanel(toggle,secure){
   return form;
 }
 async function login(message=''){
-  workspace.replaceChildren();const form=el('form',null,'panel login'),pass=input('password');pass.required=true;pass.autocomplete='current-password';const submit=el('button','Unlock settings');submit.type='submit';const status=el('p','','status');status.setAttribute('role','status');status.textContent=message;form.append(el('h2','Admin sign-in'),label('Password',pass),submit,status);workspace.append(form);form.addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login','POST',{password:pass.value});pass.value='';await load();}catch(err){status.textContent=err.message;}});pass.focus();
+  workspace.replaceChildren();const form=el('form',null,'panel login'),pass=input('password');pass.required=true;pass.autocomplete='current-password';const submit=el('button','Unlock settings');submit.type='submit';const status=el('p','','status');status.setAttribute('role','status');status.textContent=message;form.append(el('h2','Admin sign-in'),label('Password',pass),submit,status);workspace.append(brand(),form);form.addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login','POST',{password:pass.value});pass.value='';await load();}catch(err){status.textContent=err.message;}});pass.focus();
 }
-async function load(){
-  const session=await api('/api/session');if(session.locked){workspace.textContent='Live configuration is locked. Restore FRAME_ADMIN_PASSWORD and restart on the private server.';return;}if(!session.authenticated)return login();
-  const [state,frames,demo]=await Promise.all([api('/api/manage/connection'),api('/api/manage/frames'),api('/api/manage/catalog?source=demo')]);
-  const header=el('section',null,'toolbar'), count=el('p',frames.length+' configured frames','muted'),add=button('+ New frame','primary');
-  header.append(count,add);
-  let passwordForm;
-  if(session.requiresLogin){
-    const toggle=button('Change password','secondary');
-    passwordForm=passwordPanel(toggle,session.secure);
-    header.append(toggle);
-    const logout=button('Sign out','secondary');logout.onclick=async()=>{await api('/api/logout','POST',{});await load();};header.append(logout);}
-  const connection=el('section',null,'panel connection');
-  const badge=el('span',state.connected?'Connected • '+state.version:'Not connected','badge '+(state.connected?'success':''));
-  connection.append(el('h2','Immich connection'),badge,el('p',session.liveConnectionEnabled?'Connect a self-hosted Immich server with a read-only API key. The key is kept on the server.':'Synthetic mode. Configure FRAME_ADMIN_PASSWORD in the private server environment before enabling a live connection.','muted'));
-  if(session.liveConnectionEnabled){
-    const form=el('form',null,'connection-form'),url=input('url',state.origin||''),key=input('password');url.placeholder='https://immich.example.internal';url.required=true;key.required=true;key.autocomplete='off';key.placeholder='Read-only API key';const save=el('button','Test & save connection','primary');save.type='submit';const status=el('p','','status');status.setAttribute('role','status');
-    form.append(label('Final server URL',url),label('API key (never displayed after saving)',key),save,status);
-    form.addEventListener('submit',async e=>{
-      e.preventDefault();if(state.connected&&!window.confirm('Replace this connection? Existing Immich source selections will be cleared to avoid using photos from the wrong server.'))return;
-      save.disabled=true;status.textContent='Verifying version and source catalog…';
-      try{const r=await api('/api/manage/connection','POST',{url:url.value,key:key.value});key.value='';status.textContent='Connected: '+r.albumCount+' albums and '+r.peopleCount+' named people';await load();}
-      catch(err){status.textContent=err.message;}finally{key.value='';save.disabled=false;}
-    });connection.append(form);
-  }
+
+function brand(){
+  const title=el('div','Family Frames','brand');
+  title.prepend(el('span',null,'mark'));
+  return title;
+}
+function action(text,fn,cls='secondary'){
+  const b=button(text,cls);
+  b.onclick=fn;
+  return b;
+}
+function panel(title){
+  const dialog=el('dialog',null,'panel');
+  dialog.setAttribute('aria-label',title);
+  const bar=el('div',null,'bar');
+  bar.append(el('h2',title),action('Close',()=>dialog.close(),'plain'));
+  dialog.append(bar);
+  dialog.onclose=()=>dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+function settings(session,state){
+  const dialog=panel('Settings');
+  const connection=el('section',null,'connection');
+  connection.append(el('h3','Immich connection'));
+  dialog.append(connection);
   if(!session.liveConnectionEnabled){
-    const form=el('div',null,'connection-form'),url=input('url'),key=input('password');url.placeholder='https://immich.example.internal';key.placeholder='Read-only API key';url.disabled=true;key.disabled=true;
-    const locked=button('Test & save connection','primary');locked.disabled=true;
-    form.append(label('Final server URL',url),label('API key',key),locked);connection.append(form);
+    connection.append(el('p','Sample mode. Configure a private admin password on the server to connect to Immich.'));
+    return;
   }
-  let liveCatalog;const catalog=async source=>source==='demo'?demo:(liveCatalog??=(api('/api/manage/catalog?source=immich')));
-  const grid=el('section',null,'profiles');workspace.replaceChildren(header,connection,grid);
-  if(passwordForm)header.after(passwordForm);
-  let creating=false;
-  add.onclick=async()=>{if(creating)return;creating=true;add.disabled=true;const card=await makeCard({name:'',fit:'contain',interval:15,enabled:true,source:'demo',albums:[],people:[],allPeople:false},true,catalog,state,session.displayOrigin);grid.prepend(card);card.querySelector('input').focus();const cancel=button('Cancel','secondary');cancel.onclick=()=>{card.remove();creating=false;add.disabled=false;};card.append(cancel);};
-  for(const frame of frames)grid.append(await makeCard(frame,false,catalog,state,session.displayOrigin));
-}
-async function makeCard(frame,isNew,catalog,state,displayOrigin){
-  const card=el('article',null,'card'),title=el('h2',isNew?'Create frame':frame.name),badge=el('span',isNew?'New':frame.enabled?'Enabled':'Disabled','badge '+(frame.enabled?'success':''));
-  const top=el('div',null,'card-heading');top.append(title,badge);card.append(top);
-  const preview=el('div','No matching images','preview');
-  const previewText=el('p','Saved display preview','muted small');card.append(preview,previewText);
-  if(!isNew&&frame.enabled){
-    try{const token=frame.displayPath.slice('/display/'.length);const d=await api('/api/display/'+token);if(d.images.length){preview.textContent='';preview.style.backgroundImage='url("'+d.images[0]+'")';preview.style.backgroundSize=frame.fit;
-      if(d.display?.clock){const clock=el('span',new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit',hour12:d.display.clockFormat!=='24h'}),'preview-clock');preview.append(clock);}
-      if(d.display&&(d.display.date||d.display.people||d.display.location||d.display.caption)){api('/api/photo-info/'+d.images[0].slice('/media/'.length)).then(m=>{const parts=[m.date,m.people?.join(', '),m.location,m.caption].filter(Boolean);if(parts.length)preview.append(el('span',parts.join(' | '),'preview-overlay'));}).catch(()=>{});}
-      }}
-    catch{preview.textContent='Source unavailable';}
-  }else preview.textContent=isNew?'Save to preview':'Frame disabled';
-  const appearance=frame.display||{clock:true,date:false,people:false,location:false,caption:false,transition:'fade',duration:800,backdrop:'blur',clockFormat:'12h',overlaySize:'medium'};
-  const appearanceFields=el('fieldset'),appearanceGrid=el('div',null,'appearance-options');
-  appearanceFields.append(el('legend','Display appearance'),el('p','Choose what appears on this frame. Photo date, names, locations and captions are off until you enable them.','muted small'),appearanceGrid);
-  const switches={};
-  for(const [id,text] of [['clock','Clock and current date'],['date','Photo capture date'],['people','Recognized people'],['location','Photo city, region and country'],['caption','Photo description']]){
-    const c=input('checkbox');c.checked=appearance[id];switches[id]=c;const l=el('label',null,'check-option');l.append(c,document.createTextNode(text));appearanceGrid.append(l);
-  }
-  const transition=select([['fade','Crossfade'],['slide','Slide'],['cut','Instant cut']],appearance.transition);
-  const duration=input('number',String(appearance.duration));duration.min='200';duration.max='2500';duration.step='100';duration.required=true;
-  const backdrop=select([['blur','Blurred photo backdrop'],['solid','Black backdrop']],appearance.backdrop);
-  const clockFormat=select([['12h','12-hour'],['24h','24-hour']],appearance.clockFormat);
-  const overlaySize=select([['small','Small'],['medium','Medium'],['large','Large']],appearance.overlaySize);
-  appearanceFields.append(label('Transition',transition),label('Transition duration (ms)',duration),label('Fit backdrop',backdrop),label('Clock format',clockFormat),label('Overlay text size',overlaySize));
-  const form=el('form'),name=input('text',frame.name);name.required=true;name.maxLength=80;name.placeholder='e.g. Living room';
-  const fit=select([['contain','Fit entire image'],['cover','Fill screen']],frame.fit);
-  const interval=input('number',String(frame.interval));interval.min='2';interval.max='300';interval.required=true;
-  const source=select([['demo','Synthetic sample library'],['immich','Immich library']],frame.source);
-  source.querySelector('option[value="immich"]').disabled=!state.connected;
-  const enabled=input('checkbox');enabled.checked=frame.enabled;
-  const all=input('checkbox');all.checked=frame.allPeople;
-  const sources=el('fieldset'),legend=el('legend','Photo sources'),sourceHelp=el('p','Select any album or named person. All selected people must match if that option is enabled. No selection means no photos.','muted small');
-  sources.append(legend,sourceHelp);
-  const holder=el('div');sources.append(holder,label('Require all selected people',all));
-  let albums,people;
-  const save=el('button',isNew?'Create frame':'Save changes','primary');save.type='submit';
-  const status=el('p','','status');status.setAttribute('role','status');
-  const controls=el('div',null,'actions');controls.append(save);
-  async function refreshSources(values){
-    save.disabled=true;holder.replaceChildren(el('p','Loading sources…'));
+  connection.append(el('p',state.connected?'Configured with Immich '+state.version+'. Replacing the connection clears saved Immich photo selections.':'Use a read-only API key. It stays on your server.'));
+  const form=el('form'),url=input('url',state.origin||''),key=input('password');
+  url.required=key.required=true;
+  key.autocomplete='off';
+  const submit=el('button','Test & save connection','primary'),status=el('p','','status');
+  status.setAttribute('role','status');
+  form.append(label('Server URL',url),label('Read-only API key',key),submit,status);
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(state.connected&&!confirm('Replace the connection and clear Immich selections on every frame?'))return;
+    submit.disabled=true;
+    status.textContent='Checking the library…';
     try{
-      const c=await catalog(source.value);
-      albums=multi(c.albums,values.albums);people=multi(c.people,values.people);
-      holder.replaceChildren(label('Albums',albums),label('People',people));save.disabled=false;
-    }catch(err){holder.replaceChildren(el('p',err.message,'status'));save.disabled=true;}
-  }
-  form.append(label('Frame name',name),label('Image fit',fit),label('Seconds per image',interval),label('Library',source),sources,appearanceFields,label('Frame enabled',enabled),controls,status);
-  card.append(form);await refreshSources(frame);
-  source.onchange=()=>{all.checked=false;refreshSources({albums:[],people:[]});};
-  fit.onchange=()=>{preview.style.backgroundSize=fit.value;previewText.textContent='Fit preview • save to apply';};
-  form.addEventListener('submit',async e=>{
-    e.preventDefault();save.disabled=true;
-    const payload={name:name.value,fit:fit.value,interval:Number(interval.value),enabled:enabled.checked,source:source.value,albums:picked(albums),people:picked(people),allPeople:all.checked,revision:frame.revision,display:{...Object.fromEntries(Object.entries(switches).map(([id,c])=>[id,c.checked])),transition:transition.value,duration:Number(duration.value),backdrop:backdrop.value,clockFormat:clockFormat.value,overlaySize:overlaySize.value}};
-    try{await api(isNew?'/api/manage/frames':'/api/manage/frames/'+frame.id,isNew?'POST':'PUT',payload);await load();}
-    catch(err){status.textContent=err.message;save.disabled=false;}
-  });
-  if(!isNew){
-    const share=el('div',null,'share'),url=input('url',(displayOrigin||location.origin)+frame.displayPath);url.readOnly=true;
-    const copy=button('Copy URL','secondary');copy.onclick=async()=>{try{await navigator.clipboard.writeText(url.value);copy.textContent='Copied';}catch{url.select();copy.textContent='Select and copy';}};
-    const link=el('a','Open display','link');link.href=(displayOrigin||location.origin)+frame.displayPath;link.target='_blank';link.rel='noopener';
-    const rotate=button('Regenerate URL','secondary');rotate.onclick=async()=>{if(!window.confirm('This invalidates the old frame URL immediately. Continue?'))return;try{await api('/api/manage/frames/'+frame.id+'/rotate','POST',{revision:frame.revision});await load();}catch(err){status.textContent=err.message;}};
-    share.append(label('Unique display URL',url),copy,link,rotate);card.append(share);
-  }
-  return card;
+      const result=await api('/api/manage/connection','POST',{url:url.value,key:key.value});
+      dialog.close();
+      await load('Connected to Immich. '+result.albumCount+' albums and '+result.peopleCount+' named people.');
+    }catch(err){status.textContent=err.message;}
+    finally{key.value='';submit.disabled=false;}
+  };
+  connection.append(form);
+  const toggle=button('Change password','secondary');
+  dialog.append(el('h3','Account'),toggle,passwordPanel(toggle,session.secure));
 }
-load().catch(err=>{workspace.textContent=err.message;});
+function pairing(frame,origin,created=false){
+  const dialog=panel(created?'3 of 3 · Pair your frame':'Pairing');
+  const url=input('url',(origin||location.origin)+frame.displayPath);
+  url.readOnly=true;
+  const actions=el('div',null,'actions'),status=el('p','','status');
+  status.setAttribute('role','status');
+  const copy=action('Copy URL',async()=>{
+    try{await navigator.clipboard.writeText(url.value);status.textContent='Copied.';}
+    catch{url.select();status.textContent='Copy the selected URL.';}
+  },'primary');
+  const link=el('a','Open display','secondary');
+  link.href=url.value;link.target='_blank';link.rel='noopener noreferrer';
+  actions.append(copy);
+  if(frame.enabled)actions.append(link);
+  const rotate=action('Regenerate URL',async()=>{
+    if(!confirm('Immediately revoke the old link? You will need to pair this frame again.'))return;
+    rotate.disabled=true;
+    try{
+      const saved=await api('/api/manage/frames/'+frame.id+'/rotate','POST',{revision:frame.revision});
+      dialog.close();
+      await load('Private link replaced.',saved.id);
+    }catch(err){status.textContent=err.message;rotate.disabled=false;}
+  },'danger');
+  dialog.append(el('h3',frame.name),el('p',frame.enabled?'Enter this link in the frame browser. Anyone with it can view this frame’s photos. Keep it private.':'Enable this frame before opening its private link.'),label('Private display URL',url),actions,status,rotate);
+}
+
+// Always use the saved display authorization. A dashboard visit is not device activity.
+function preview(frame){
+  const box=el('div',null,'preview'),note=el('span','Saved preview','note');
+  const image=el('img'),clock=el('span',null,'clock'),details=el('span',null,'details');
+  const empty=el('div',null,'empty');
+  const next=button('Next photo','plain');
+  let images=[],index=0,info={},generation=0;
+  let look=frame.display,fit=frame.fit;
+  function neutral(message){
+    empty.replaceChildren(el('span',null,'mark'),el('strong',message));
+    box.replaceChildren(empty);
+    note.textContent=message==='No matching photos'?'0 photos':'Preview unavailable';
+    next.hidden=true;
+  }
+  function paint(display,size){
+    look=display;fit=size;
+    image.style.objectFit=fit;
+    box.dataset.backdrop=fit==='contain'?look.backdrop:'solid';
+    box.dataset.size=look.overlaySize;
+    clock.replaceChildren();
+    if(look.clock){
+      const now=new Date();
+      clock.append(el('small',now.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'})),
+        now.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',hour12:look.clockFormat!=='24h'}));
+    }
+    details.textContent=[look.date&&info.date,look.people&&info.people?.join(', '),look.location&&info.location,look.caption&&info.caption].filter(Boolean).join(' · ');
+    box.classList.toggle('shade',Boolean(clock.textContent||details.textContent));
+  }
+  function show(){
+    const id=++generation,url=images[index];
+    info={};
+    next.hidden=true;
+    box.replaceChildren(el('span','Loading photo…'));
+    image.alt='';
+    image.onerror=()=>neutral('Photo unavailable');
+    image.onload=()=>{
+      const background=el('canvas');
+      background.width=160;background.height=96;
+      const scale=Math.max(160/image.naturalWidth,96/image.naturalHeight);
+      const w=image.naturalWidth*scale,h=image.naturalHeight*scale;
+      background.getContext('2d')?.drawImage(image,(160-w)/2,(96-h)/2,w,h);
+      box.replaceChildren(background,image,clock,details);
+      paint(look,fit);
+      note.textContent='Saved preview · '+(index+1)+' of '+images.length+(frame.source==='immich'?' sampled':'');
+      next.hidden=images.length<2;
+    };
+    image.src=url;
+    if(['date','people','location','caption'].some(k=>frame.display[k])){
+      api('/api/photo-info/'+url.slice('/media/'.length)).then(data=>{
+        if(id===generation){info=data;paint(look,fit);}
+      }).catch(()=>{});
+    }
+  }
+  next.hidden=true;
+  next.onclick=()=>{index=(index+1)%images.length;show();};
+  if(!frame.enabled)neutral('Frame disabled');
+  else if(!frame.people.length&&!frame.albums.length)neutral('No matching photos');
+  else{
+    box.append(el('span','Loading preview…'));
+    api('/api'+frame.displayPath).then(data=>{
+      images=data.images;
+      if(images.length)show();else neutral('No matching photos');
+    }).catch(()=>neutral('Source unavailable'));
+  }
+  return {box,note,next,paint};
+}
+
+async function load(message='',pairId=null,created=false){
+  document.querySelectorAll('dialog[open]').forEach(dialog=>dialog.close());
+  try{
+    const session=await api('/api/session');
+    if(session.locked){workspace.textContent='Configuration locked. Restore the server password setting and restart.';return;}
+    if(!session.authenticated)return login();
+    const [state,frames]=await Promise.all([api('/api/manage/connection'),api('/api/manage/frames')]);
+    const header=el('header'),tools=el('div',null,'actions');
+    tools.append(action('Settings',()=>settings(session,state),'plain'));
+    if(session.requiresLogin)tools.append(action('Sign out',async()=>{
+      try{await api('/api/logout','POST',{});await load();}
+      catch(err){alert(err.message);}
+    },'plain'));
+    header.append(brand(),tools);
+    const bar=el('div',null,'bar intro'),library=el('div',null,'library');
+    library.append(el('h1','Your frames'),el('span',state.connected?'Immich configured':session.liveConnectionEnabled?'Immich not connected':'Sample library','connection-state'));
+    bar.append(library,action('+ New frame',()=>editor(null,frames,state),'primary'));
+    const grid=el('section',null,'gallery');
+    workspace.replaceChildren(header,bar);
+    if(message){
+      const notice=el('p',message,'notice');
+      notice.setAttribute('role','status');
+      workspace.append(notice);
+    }
+    workspace.append(grid);
+    if(!frames.length)grid.append(el('p','Create a frame to choose your first photos.'));
+    for(const frame of frames){
+      const card=el('article'),view=preview(frame),top=el('div',null,'bar');
+      const title=el('div'),edit=action('Edit',()=>editor(frame,frames,state));
+      edit.setAttribute('aria-label','Edit '+frame.name);
+      const summary=[frame.source==='demo'?'Sample':'Immich',
+        frame.people.length?frame.people.length+(frame.people.length===1?' person':' people'):'',
+        frame.albums.length?frame.albums.length+(frame.albums.length===1?' album':' albums'):'',
+        frame.interval+' sec'].filter(Boolean);
+      title.append(el('h2',frame.name),el('p',summary.join(' · ')));
+      top.append(title,edit);
+      const bottom=el('div',null,'bar foot');
+      bottom.append(view.note,action('Pairing',()=>pairing(frame,session.displayOrigin),'plain'));
+      const media=el('div',null,'media');
+      media.append(view.box,el('span',frame.enabled?'Enabled':'Disabled','badge'));
+      card.append(media,top,bottom);
+      grid.append(card);
+    }
+    window.scrollTo(0,0);
+    const paired=frames.find(f=>f.id===pairId);
+    if(paired)pairing(paired,session.displayOrigin,created);
+  }catch(err){
+    workspace.replaceChildren(el('p',err.message),action('Retry',()=>load()));
+  }
+}
+
+function check(text,checked){
+  const field=input('checkbox');
+  field.checked=checked;
+  const row=el('label',null,'check');
+  row.append(field,el('span',text));
+  return {field,row};
+}
+
+function photoFields(frame,state,changed){
+  const section=el('section'),source=select([['demo','Sample library'],['immich','Immich']],frame.source);
+  source.options[1].disabled=!state.connected;
+  const search=input('search'),lists=el('div',null,'lists'),summary=el('p',null,'summary');
+  search.placeholder='Search albums and people';
+  search.setAttribute('aria-label',search.placeholder);
+  const all=check('Require all selected people',frame.allPeople);
+  const retry=action('Retry',()=>refresh());
+  section.append(label('Library',source),search,lists,all.row,summary,retry);
+  let version=0,ready=false;
+  const picks={demo:{albums:[],people:[],allPeople:false},immich:{albums:[],people:[],allPeople:false}};
+  picks[frame.source]={albums:frame.albums.slice(),people:frame.people.slice(),allPeople:frame.allPeople};
+  function describe(){
+    const {albums,people,allPeople}=picks[source.value];
+    const rule=[];
+    if(albums.length)rule.push('any selected album ('+albums.length+')');
+    if(people.length)rule.push(people.length===1?'the selected person':(allPeople?'all':'any')+' selected people ('+people.length+')');
+    summary.textContent=rule.length?'Show photos matching '+rule.join(' or ')+'.':'No sources selected. This frame will show no photos.';
+    all.row.hidden=people.length<2;
+  }
+  function filter(){
+    const query=search.value.trim().toLowerCase();
+    for(const group of lists.querySelectorAll('fieldset')){
+      let count=0;
+      for(const row of group.querySelectorAll('label')){
+        row.hidden=!row.textContent.toLowerCase().includes(query);
+        if(!row.hidden)count++;
+      }
+      group.querySelector('p').hidden=count>0;
+    }
+  }
+  function group(key,title,options){
+    const group=el('fieldset'),values=picks[source.value][key];
+    group.append(el('legend',title));
+    const ids=new Set(options.map(option=>option.id));
+    // Missing entries stay selected until the owner explicitly removes them.
+    const missing=values.filter(id=>!ids.has(id)).map(id=>({id,name:'Unavailable selection (uncheck to remove)'}));
+    for(const {name,id} of [...missing,...options]){
+      const {row,field}=check(name,values.includes(id));
+      field.onchange=()=>{
+        if(field.checked)values.push(id);else values.splice(values.indexOf(id),1);
+        describe();
+      };
+      group.append(row);
+    }
+    group.append(el('p','No matches'));
+    return group;
+  }
+  async function refresh(){
+    const seq=++version;
+    ready=false;retry.hidden=true;
+    search.value='';search.disabled=true;
+    all.field.checked=picks[source.value].allPeople;
+    lists.replaceChildren(el('p','Loading sources…'));
+    describe();changed();
+    try{
+      const catalog=await api('/api/manage/catalog?source='+source.value);
+      if(seq!==version)return;
+      lists.replaceChildren(group('albums','Albums',catalog.albums),group('people','People',catalog.people));
+      search.disabled=false;ready=true;filter();
+    }catch(err){
+      if(seq!==version)return;
+      lists.replaceChildren(el('p',err.message,'status'));retry.hidden=false;
+    }
+    changed();
+  }
+  source.onchange=refresh;
+  all.field.onchange=()=>{picks[source.value].allPeople=all.field.checked;describe();};
+  search.oninput=filter;
+  return {section,refresh,ready:()=>ready,value:()=>({source:source.value,...picks[source.value]})};
+}
+
+function editor(saved,frames,state){
+  const frame=saved||{name:'',source:state.connected?'immich':'demo',enabled:true,
+    fit:'contain',interval:20,people:[],albums:[],allPeople:false,
+    display:{clock:false,date:false,people:false,location:false,caption:false,
+      clockFormat:'12h',overlaySize:'medium',transition:'fade',duration:800,backdrop:'blur'}};
+  const form=el('form',null,'editor'),heading=el('div',null,'bar intro'),toolbar=el('div',null,'actions');
+  const status=el('p','','status'),save=el('button',saved?'Apply to frame':'Create frame','primary');
+  status.setAttribute('role','status');
+  const name=input('text',frame.name);
+  name.required=true;name.maxLength=80;name.placeholder='Living room';
+  const enabled=check('Frame enabled',frame.enabled);
+  const fit=select([['contain','Fit entire image'],['cover','Fill screen']],frame.fit);
+  const interval=input('number',frame.interval);
+  interval.min=2;interval.max=300;interval.required=true;
+  const look=el('section'),timing=el('section'),device=el('section');
+  const fields={},appearance=frame.display;
+  function option(key,title,choices,container=look){
+    fields[key]=select(choices,appearance[key]);
+    container.append(label(title,fields[key]));
+  }
+  look.append(label('Image fit',fit));
+  option('backdrop','Fit backdrop',[['blur','Soft blur'],['solid','Black']]);
+  const overlays=el('div',null,'overlays');
+  for(const [key,text] of [['clock','Clock and date'],['date','Capture date'],['people','People'],['location','Location'],['caption','Caption']]){
+    const {row,field}=check(text,appearance[key]);
+    fields[key]=field;overlays.append(row);
+  }
+  look.append(el('h3','On the photo'),overlays);
+  option('clockFormat','Clock format',[['12h','12-hour'],['24h','24-hour']]);
+  option('overlaySize','Text size',[['small','Small'],['medium','Medium'],['large','Large']]);
+  timing.append(label('Seconds per photo',interval));
+  option('transition','Transition',[['fade','Crossfade'],['slide','Slide'],['cut','Instant cut']],timing);
+  fields.duration=input('number',appearance.duration);
+  fields.duration.min=200;fields.duration.max=2500;fields.duration.step=100;fields.duration.required=true;
+  timing.append(label('Transition duration (ms)',fields.duration));
+  device.append(label('Frame name',name),enabled.row);
+  const template=select([['','Gallery defaults'],...frames.map(f=>[f.id,f.name])],'');
+  if(!saved){
+    device.append(label('Copy a look from',template),
+      el('p','Reuse fit, backdrop and timing. Photo sources, personal details and the private link stay separate.'));
+  }
+  const tabs=el('div',null,'tabs'),content=el('div',null,'controls');
+  let busy=false,dirty=false,active=0;
+  const view=saved?preview(frame):null;
+  const photos=photoFields(frame,state,()=>{save.disabled=busy||!photos.ready();});
+  const pages=saved?[['Photos',photos.section],['Look',look],['Timing',timing],['Device',device]]
+    :[['1 · Name',device],['2 · Photos',photos.section]];
+  const next=action('Choose photos',()=>{if(name.reportValidity())switchTo(1);},'primary');
+  function switchTo(index){
+    active=index;
+    pages.forEach(([,section],i)=>{
+      section.hidden=i!==index;
+      tabs.children[i].setAttribute('aria-pressed',String(i===index));
+    });
+    next.hidden=Boolean(saved)||active!==0;
+    save.hidden=!next.hidden;
+  }
+  for(const [index,[title,section]] of pages.entries()){
+    tabs.append(action(title,()=>switchTo(index),'plain'));
+    content.append(section);
+  }
+  const back=action('Cancel',()=>{
+    if(!dirty||confirm('Discard your changes?'))load();
+  },'plain');
+  toolbar.append(back,next,save);
+  heading.append(el('h1',saved?frame.name:'New frame'),toolbar);
+  form.append(heading,status);
+  if(view){
+    const side=el('aside'),foot=el('div',null,'bar');
+    foot.append(view.note,view.next);
+    side.append(view.box,foot,el('p','Preview uses saved photos and available details. Source changes and new metadata appear after saving.'));
+    form.append(side);
+    const update=()=>{
+      fields.backdrop.disabled=fit.value==='cover';
+      fields.clockFormat.disabled=!fields.clock.checked;
+      fields.duration.disabled=fields.transition.value==='cut';
+      view.paint(display(),fit.value);
+    };
+    form.addEventListener('change',update);
+    update();
+  }
+  function display(){
+    return Object.fromEntries(Object.entries(fields).map(([k,f])=>[k,
+      f.type==='checkbox'?f.checked:f.type==='number'?Number(f.value):f.value]));
+  }
+  form.oninput=e=>{if(e.target.type!=='search')dirty=true;};
+  form.onkeydown=e=>{if(e.key==='Enter'&&e.target.type==='search')e.preventDefault();};
+  content.prepend(tabs);
+  form.append(content);
+  form.noValidate=true;
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(busy)return;
+    if(!saved&&active===0){next.click();return;}
+    if(!photos.ready())return;
+    name.setCustomValidity(name.value.trim()?'':'Enter a frame name.');
+    const invalid=form.querySelector('input:invalid,select:invalid');
+    if(invalid){
+      switchTo(pages.findIndex(([,section])=>section.contains(invalid)));
+      invalid.reportValidity();return;
+    }
+    const copied=!saved&&frames.find(f=>f.id===template.value);
+    const options=display();
+    if(options.transition==='cut')options.duration=appearance.duration;
+    if(copied){
+      for(const key of ['transition','duration','backdrop','overlaySize'])options[key]=copied.display[key];
+    }
+    const payload={name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
+      interval:copied?copied.interval:Number(interval.value),display:options,...photos.value(),revision:frame.revision};
+    busy=true;save.disabled=back.disabled=true;
+    status.textContent='Saving…';
+    try{
+      const result=await api('/api/manage/frames'+(saved?'/'+frame.id:''),saved?'PUT':'POST',payload);
+      await load(saved?'Changes saved.':'Frame created.',saved?null:result.id,!saved);
+    }catch(err){status.textContent=err.message;busy=false;back.disabled=false;save.disabled=!photos.ready();}
+  };
+  name.oninput=()=>name.setCustomValidity('');
+  workspace.replaceChildren(brand(),form);
+  switchTo(0);photos.refresh();
+  window.scrollTo(0,0);
+  if(saved)tabs.firstChild.focus({preventScroll:true});else name.focus();
+}
+load();

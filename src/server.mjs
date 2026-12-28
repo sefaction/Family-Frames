@@ -7,15 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { demoCatalog,demoSelection,demoDetails,displaySettings,openStore } from './frames.mjs';
 import { immichClient,encryptSecret,decryptSecret,uuid } from './immich.mjs';
 
-const artwork={dawn:['#f6c69e','#8d577a','#eecf77'],forest:['#b9d5b4','#306a52','#f2d292'],ocean:['#a4d4e4','#2e667f','#f8e4a5'],sunset:['#e9a2a1','#7d4963','#ffc66a']};
-const files={'/admin.js':['admin.js','text/javascript; charset=utf-8'],'/display.js':['display.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+import { demoLandscape } from './demo-art.mjs';
+const files={'/admin.css':['admin.css','text/css; charset=utf-8'],'/admin.js':['admin.js','text/javascript; charset=utf-8'],'/display.js':['display.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 const send=(res,code,body,type='text/plain; charset=utf-8',extra={})=>{
   res.writeHead(code,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
     'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",...extra});res.end(body);
 };
 const json=(res,code,data,extra)=>send(res,code,JSON.stringify(data),'application/json; charset=utf-8',extra);
 const html=(res,body)=>send(res,200,body,'text/html; charset=utf-8');
-const render=(title,body,script)=>'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><link rel="stylesheet" href="/style.css"></head><body>'+body+(script?'<script src="'+script+'"></script>':'')+'</body></html>';
+const render=(title,body,script)=>'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><link rel="stylesheet" href="'+(script==='/admin.js'?'/admin.css':'/style.css')+'"></head><body>'+body+(script?'<script src="'+script+'"></script>':'')+'</body></html>';
 const validList=a=>Array.isArray(a)&&a.length<=100&&a.every(x=>typeof x==='string'&&x.length<=80)&&new Set(a).size===a.length;
 function frameInput(v,previous){
   if(!v||typeof v.name!=='string'||v.name.trim().length===0||v.name.trim().length>80||!['contain','cover'].includes(v.fit)||!Number.isInteger(v.interval)||v.interval<2||v.interval>300||typeof v.enabled!=='boolean'||!['demo','immich'].includes(v.source)||!validList(v.albums)||!validList(v.people)||typeof v.allPeople!=='boolean')throw Error('Invalid frame settings');
@@ -106,7 +106,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       if(req.method==='GET'&&path==='/health')return json(res,200,{status:'ok',mode:adminPassword?'authenticated':'synthetic'});
       if(req.method==='GET'&&files[path]){const [file,type]=files[path];return send(res,200,readFileSync(new URL(file,import.meta.url)),type);}
       if(req.method==='GET'&&path==='/'&&!managementHost(req))return json(res,404,{error:'Management is on a different origin'});
-      if(req.method==='GET'&&path==='/')return html(res,render('Family Frames','<main class="dashboard"><header><p class="eyebrow">FRAME STUDIO</p><h1>Family Frames</h1><p>Manage your displays and their photo sources from one place.</p></header><section id="workspace" aria-live="polite">Loading…</section></main>','/admin.js'));
+      if(req.method==='GET'&&path==='/')return html(res,render('Family Frames','<main class="dashboard"><section id="workspace">Loading frames…</section></main>','/admin.js'));
       if(path==='/api/session'&&req.method==='GET'){if(!managementHost(req))return json(res,404,{error:'Management is on a different origin'});return json(res,200,{authenticated:admin(req),requiresLogin:Boolean(adminPassword),locked:locked(),secure:secureCookies,liveConnectionEnabled:Boolean(adminPassword),displayOrigin:displayAddress?.origin??null});}
       const changing=path==='/api/manage/password';
       if((path==='/api/login'||changing)&&req.method==='POST'){
@@ -225,8 +225,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         const data=await getAssets(frame);
         if(!assertCurrent(frame,data.providerRevision)||!data.ids.includes(media[2]))return json(res,404,{error:'Image not assigned to this frame'});
         if(frame.source==='demo'){
-          const [a,b,c]=artwork[media[2]];
-          return send(res,200,'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800"><rect width="1200" height="800" fill="'+a+'"/><circle cx="880" cy="230" r="115" fill="'+c+'"/><path d="M0 680 L300 270 L550 580 L780 370 L1200 700 V800 H0Z" fill="'+b+'"/></svg>','image/svg+xml');
+          return send(res,200,demoLandscape(media[2]),'image/svg+xml');
         }
         if(!uuid.test(media[2]))return json(res,404,{error:'Invalid image'});
         const p=store.provider();if(!p||p.revision!==data.providerRevision)return json(res,409,{error:'Connection changed'});
