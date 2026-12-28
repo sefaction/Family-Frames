@@ -19,7 +19,7 @@
   function updateClock(){
     var o=options(config),d=new Date(),h=d.getHours(),t;
     clock.style.display=config&&!config.sleeping&&o.clock?'block':'none';
-    box.setAttribute('data-overlay-enabled',config&&(o.clock||o.date||o.people||o.location||o.caption)?'yes':'no');
+    box.setAttribute('data-overlay-enabled',config&&(o.clock||o.date||o.age||o.people||o.location||o.caption)?'yes':'no');
     clockDate.textContent=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()]+', '+['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]+' '+d.getDate();
     t=o.clockFormat==='24h'?two(h)+':'+two(d.getMinutes()):(h%12||12)+':'+two(d.getMinutes())+(h<12?' AM':' PM');
     clockTime.textContent=t;
@@ -30,12 +30,15 @@
   }
   function updateInfo(url,generation){
     clean(info);
-    var o=options(config);if(!o.date&&!o.people&&!o.location&&!o.caption)return;
+    var o=options(config);if(!o.age&&!o.date&&!o.people&&!o.location&&!o.caption)return;
     request('/api/photo-info/'+url.slice('/media/'.length),function(status,data){
       if(status!==200||!data||generation!==displayGeneration||current!==url)return;
       clean(info);
       if(o.date&&data.date){var parts=data.date.split('-'),m=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(parts[1])-1];row(m?m+' '+Number(parts[2])+', '+parts[0]:data.date,'capture-date');}
-      if(o.people&&Array.isArray(data.people))row(data.people.join(', '),'people');
+      var ages=o.age&&Array.isArray(data.ages)?data.ages:[];
+      if(o.people&&Array.isArray(data.people)){
+        row(data.people.map(function(name,i){return ages[i]?name+' · '+ages[i]:name;}).join(' / '),'people');
+      }else if(ages.length)row(ages.filter(Boolean).join(' / '),'ages');
       if(o.location)row(data.location,'place');
       if(o.caption)row(data.caption,'caption');
     });

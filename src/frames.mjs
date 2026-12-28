@@ -11,7 +11,7 @@ const demoAssets=[
   {id:'forest',albums:['demo-landscapes'],people:['demo-person-a','demo-person-b']},
   {id:'ocean',albums:['demo-coast'],people:['demo-person-b']},
   {id:'sunset',albums:['demo-coast'],people:['demo-person-b']}];
-export const displayDefaults=Object.freeze({clock:true,date:false,people:false,location:false,caption:false,transition:'fade',duration:800,backdrop:'blur',clockFormat:'12h',overlaySize:'medium'});
+export const displayDefaults=Object.freeze({clock:true,date:false,age:false,people:false,location:false,caption:false,transition:'fade',duration:800,backdrop:'blur',clockFormat:'12h',overlaySize:'medium'});
 export function displaySettings(value,previous=displayDefaults){
   if(value===undefined)return {...previous};
   if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid frame display settings');
@@ -32,7 +32,7 @@ export function displaySettings(value,previous=displayDefaults){
 export function demoDetails(id){
   const asset=demoAssets.find(a=>a.id===id);
   if(!asset)return {};
-  return {localDateTime:'2024-05-18T12:00:00.000Z',exifInfo:{city:'Example City',state:'Example Region',country:'Example Country',description:'A sample photograph'},people:asset.people.map(id=>demoCatalog.people.find(p=>p.id===id))};
+  return {localDateTime:'2024-05-18T12:00:00.000Z',exifInfo:{city:'Example City',state:'Example Region',country:'Example Country',description:'A sample photograph'},people:asset.people.map(id=>({...demoCatalog.people.find(p=>p.id===id),birthDate:id==='demo-person-a'?'2021-01-18':'2022-02-15'}))};
 }
 export const newToken=()=>randomBytes(24).toString('hex');
 export function demoSelection(frame){
@@ -57,8 +57,17 @@ export function openStore(dataDir){
       db.prepare("INSERT INTO frame_schema VALUES('initialized','1')").run();db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}
   }
-  const loadOptions=id=>{const row=db.prepare('SELECT settings FROM frame_display_options WHERE frame_id=?').get(id);return displaySettings(row?JSON.parse(row.settings):undefined);};
-  const saveOptions=(id,options)=>db.prepare('INSERT INTO frame_display_options(frame_id,settings) VALUES(?,?) ON CONFLICT(frame_id) DO UPDATE SET settings=excluded.settings').run(id,JSON.stringify(options));
+  // Keep old images able to read the original, strictly validated settings JSON.
+  db.exec('CREATE TABLE IF NOT EXISTS frame_age(frame_id TEXT PRIMARY KEY REFERENCES frames(id) ON DELETE CASCADE)');
+  const loadOptions=id=>{
+    const row=db.prepare('SELECT settings FROM frame_display_options WHERE frame_id=?').get(id);
+    const age=Boolean(db.prepare('SELECT 1 FROM frame_age WHERE frame_id=?').get(id));
+    return {...displaySettings(row?JSON.parse(row.settings):undefined),age};
+  };
+  const saveOptions=(id,{age,...options})=>{
+    db.prepare('INSERT INTO frame_display_options(frame_id,settings) VALUES(?,?) ON CONFLICT(frame_id) DO UPDATE SET settings=excluded.settings').run(id,JSON.stringify(options));
+    db.prepare(age?'INSERT OR IGNORE INTO frame_age(frame_id) VALUES(?)':'DELETE FROM frame_age WHERE frame_id=?').run(id);
+  };
   const playback=playbackStore(db),selection=selectionStore(db);
   const decode=r=>r?{preferences:selection.load(r.id),id:r.id,token:r.token,name:r.name,fit:r.fit,interval:r.interval,enabled:Boolean(r.enabled),source:r.source,albums:JSON.parse(r.albums),people:JSON.parse(r.people),allPeople:Boolean(r.all_people),display:loadOptions(r.id),revision:r.revision}:null;
   const list=()=>db.prepare('SELECT * FROM frames ORDER BY name,id').all().map(decode);

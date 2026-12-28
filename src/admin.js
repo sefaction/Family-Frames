@@ -333,7 +333,10 @@ function preview(frame,drafting=false){
       clock.append(el('small',now.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'})),
         now.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',hour12:look.clockFormat!=='24h'}));
     }
-    details.textContent=[look.date&&info.date,look.people&&info.people?.join(', '),look.location&&info.location,look.caption&&info.caption].filter(Boolean).join(' · ');
+    const ages=look.age&&info.ages||[];
+    const labels=look.people&&info.people
+      ?info.people.map((name,i)=>ages[i]?name+' · '+ages[i]:name):ages.filter(Boolean);
+    details.textContent=[look.date&&info.date,labels.join(' / '),look.location&&info.location,look.caption&&info.caption].filter(Boolean).join(' · ');
     const url=images[index];
     if(!url||!image.naturalWidth)return;
     if(!drafting&&config.season)style=config.style;
@@ -379,7 +382,7 @@ function preview(frame,drafting=false){
       next.hidden=images.length<2;
     };
     image.src=url;
-    if(['date','people','location','caption'].some(k=>frame.display[k])){
+    if(['date','people','age','location','caption'].some(k=>frame.display[k])){
       api('/api/photo-info/'+url.slice('/media/'.length)).then(data=>{
         if(id===generation){info=data;paint(look,fit);}
       }).catch(()=>{});
@@ -615,7 +618,7 @@ function photoFields(frame,state,changed){
 function editor(saved,frames,state){
   const frame=saved||{name:'',source:state.connected?'immich':'demo',enabled:true,
     fit:'contain',interval:20,people:[],albums:[],allPeople:false,
-    display:{clock:false,date:false,people:false,location:false,caption:false,
+    display:{clock:false,date:false,age:false,people:false,location:false,caption:false,
       clockFormat:'12h',overlaySize:'medium',transition:'fade',duration:800,backdrop:'blur'}};
   const form=el('form',null,'editor'),heading=el('div',null,'bar intro'),toolbar=el('div',null,'actions');
   const status=el('p','','status'),save=el('button',saved?'Apply to frame':'Create frame','primary');
@@ -635,11 +638,12 @@ function editor(saved,frames,state){
   look.append(label('Image fit',fit));
   option('backdrop','Fit backdrop',[['blur','Soft blur'],['solid','Black']]);
   const overlays=el('div',null,'overlays');
-  for(const [key,text] of [['clock','Clock and date'],['date','Capture date'],['people','People'],['location','Location'],['caption','Caption']]){
+  for(const [key,text] of [['clock','Clock and date'],['date','Capture date'],['people','People'],['age','Age at capture'],['location','Location'],['caption','Caption']]){
     const {row,field}=check(text,appearance[key]);
     fields[key]=field;overlays.append(row);
   }
-  look.append(el('h3','On the photo'),overlays);
+  look.append(el('h3','On the photo'),overlays,
+    el('p','Age uses birthdays for named people in Immich. Turn on People to include names. Missing ages are skipped.'));
   option('clockFormat','Clock format',[['12h','12-hour'],['24h','24-hour']]);
   option('overlaySize','Text size',[['small','Small'],['medium','Medium'],['large','Large']]);
   timing.append(label('Seconds per photo',interval));
