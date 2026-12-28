@@ -1,0 +1,115 @@
+*{box-sizing:border-box}
+:root{--ink:#23372e;--pine:#215740;--muted:#59695f;--sage:#e3eee5;--paper:#f8f7f2;--line:#dce1d9}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.45 "Segoe UI",system-ui,sans-serif}
+[hidden]{display:none!important}
+.dashboard{width:min(1200px,92%);margin:auto;padding:26px 0 65px}
+header,.bar,.actions,.brand,.library,.tabs,.check,.connection-state{display:flex;align-items:center;gap:12px}
+header,.bar{justify-content:space-between}
+header{padding-bottom:22px;border-bottom:1px solid var(--line)}
+.brand{font-size:20px;font-weight:650;letter-spacing:-.6px}
+.mark{position:relative;display:inline-block;width:32px;height:26px;border:3px solid currentColor;color:var(--pine);border-radius:7px;overflow:hidden}
+.mark:before,.mark:after{content:"";position:absolute;background:currentColor}
+.mark:before{top:3px;right:5px;width:5px;height:5px;border-radius:50%}
+.mark:after{inset:6px 2px 2px;clip-path:polygon(0 100%,34% 12%,60% 75%,79% 42%,100% 100%)}
+h1,h2,h3,p{margin:0;overflow-wrap:anywhere}
+h1,.panel h2{font:normal clamp(36px,4vw,50px)/1.15 Georgia,serif;letter-spacing:-1.6px}
+h2{font-size:21px;letter-spacing:-.5px}
+h3{margin:20px 0 10px;font-size:18px}
+p,.note,.connection-state{color:var(--muted);font-size:14px}
+button,a,input,select{font:inherit}
+button,a{background:transparent;color:var(--pine);cursor:pointer;font-size:14px;font-weight:650;border:0;min-height:44px;padding:10px 18px;border-radius:30px;text-decoration:none;transition:background .15s}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid #af572e;outline-offset:3px}
+.primary{background:var(--pine);color:white}
+.primary:hover{background:#103d2b}
+.secondary{background:var(--sage)}
+.secondary:hover{background:#cbe0cf}
+.plain,.danger{padding:7px 8px}
+.danger,.status{color:#973e23}
+.plain:hover,.danger:hover{text-decoration:underline}
+.intro{margin:40px 0 30px}
+.library{gap:24px}
+.connection-state{gap:7px}
+.connection-state:before{content:"";width:8px;height:8px;background:#698470;border-radius:50%}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(335px,100%),1fr));gap:22px}
+article,.controls,.panel{background:white;border:1px solid var(--line);border-radius:20px;box-shadow:0 5px 20px #1c3e2910;min-width:0}
+article{padding:12px 12px 4px}
+article .bar{margin:18px 8px 0}
+article h2{margin-bottom:4px}
+article .foot{border-top:1px solid var(--line);margin-top:16px;padding:5px 0}
+.note{font-size:13px}
+.media,.preview{position:relative}
+.preview{isolation:isolate;overflow:hidden;display:grid;place-items:center;aspect-ratio:5/3;border-radius:12px;background:#eeeFE9;color:var(--muted);container-type:inline-size;font-size:14px}
+.preview img,.preview canvas{position:absolute;width:100%;height:100%;inset:0}
+.preview img{z-index:1}
+.preview canvas{filter:blur(18px) brightness(.65);transform:scale(1.2)}
+.preview[data-backdrop=solid] canvas{display:none}
+.preview:has(img){background:#000}
+.shade:after{position:absolute;content:"";inset:55% 0 0;background:linear-gradient(transparent,#0009);z-index:2}
+.clock,.details{position:absolute;z-index:3;color:white;bottom:5%;left:4%;font-size:5cqw;text-shadow:0 1px 4px #000}
+.details{right:4%;left:auto;text-align:right;max-width:58%;font-size:3cqw;max-height:55%;overflow:hidden;overflow-wrap:anywhere}
+.preview[data-size=large] .details{font-size:3.8cqw}
+.preview[data-size=large] .clock{font-size:6cqw}
+.preview[data-size=small] .clock{font-size:4cqw}
+.preview[data-size=small] .details{font-size:2.5cqw}
+.badge{position:absolute;top:12px;left:12px;background:#fffffff2;color:var(--pine);padding:5px 13px;font-size:12px;font-weight:650;border-radius:30px;box-shadow:0 1px 4px #0001}
+.empty{display:grid;justify-items:center;gap:12px;font-weight:400}
+.empty .mark{opacity:.55}
+.panel{width:min(490px,94%);padding:28px;color:var(--ink)}
+dialog::backdrop{background:#10271f66;backdrop-filter:blur(3px)}
+.panel h2{font-size:32px}
+.login{margin:9vh auto}
+.connection{padding-bottom:22px;border-bottom:1px solid var(--line)}
+.status:not(:empty),.notice{padding:12px 0}
+.notice{color:var(--pine);margin-bottom:20px}
+label,legend{display:block;font-size:14px;font-weight:600}
+label:not(.check){margin:14px 0 18px}
+input:not([type=checkbox]),select{display:block;background:#fafbf8;color:var(--ink);border:1px solid #bcc8be;border-radius:10px;padding:11px;width:100%;margin-top:6px;font-size:16px;font-weight:400}
+select:disabled,input:disabled{opacity:.6}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--pine);flex:none;margin:0}
+.check{font-weight:400;cursor:pointer;min-height:41px;overflow-wrap:anywhere}
+.check:hover{color:var(--pine)}
+.password-panel{border:0;padding:0;box-shadow:none;width:100%}
+.password-panel h2{font:600 17px "Segoe UI",sans-serif;letter-spacing:0;margin-top:20px}
+.password-panel button{margin:4px 10px 0 0}
+.editor{display:grid;grid-template-columns:1fr 1.05fr;gap:0 38px;align-items:start}
+.editor .intro,.editor>.status{grid-column:1/-1}
+.editor .intro{margin-bottom:24px}
+.editor .intro h1{min-width:0}
+.actions{flex-shrink:0;gap:6px}
+aside{position:sticky;top:20px;min-width:0}
+aside .bar{min-height:52px}
+.controls{padding:20px 26px 26px}
+.editor:not(:has(aside)) .controls{grid-column:1/-1;width:min(100%,640px);justify-self:center}
+.tabs{gap:4px;padding-bottom:14px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.tabs button{flex:1}
+.tabs [aria-pressed=true]{background:var(--sage)}
+.lists,.overlays{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+fieldset{margin:16px 0 8px;min-width:0;border:1px solid var(--line);border-radius:10px;max-height:200px;overflow:auto;padding:6px 12px}
+.summary{margin-top:14px}
+@media(max-width:850px){
+ .editor{grid-template-columns:100%;gap:14px}
+ aside{position:static}
+ aside .preview{max-width:440px;margin:auto}
+ .library{display:block}
+ .connection-state{margin-top:8px}
+ .intro{margin:26px 0 22px}
+ .editor .intro{margin-bottom:0;flex-wrap:wrap}
+ .editor .actions{margin-left:auto}
+}
+@media(max-width:540px){
+ .dashboard{padding-top:16px}
+ header{padding-bottom:14px;gap:6px;flex-wrap:wrap}
+ .brand{font-size:17px;gap:7px}
+ header .actions{margin-left:auto;gap:2px}
+ .intro h1{font-size:31px}
+ .controls,.panel{padding:16px}
+ .password-panel{padding:0}
+ .lists{grid-template-columns:100%}
+ .tabs button,header button{padding:6px;font-size:13px}
+ .gallery{gap:16px}
+ .intro button{padding:8px 13px}
+ .note{font-size:12px}
+ .bar{gap:6px}
+}
+.clock small{display:block;font-size:.58em}
