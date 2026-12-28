@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -123,11 +123,19 @@ test('authenticated read-only Immich connection, catalog, strict filtered source
     const noMetaCount=requests.filter(x=>x.path==='/api/assets/'+yID).length;
     assert.deepEqual(await(await anonymous('/api/photo-info/'+bDisplay.images[0].slice(7))).json(),{});
     assert.equal(requests.filter(x=>x.path==='/api/assets/'+yID).length,noMetaCount);
-    const rotated=await(await req('/api/manage/frames/'+a.id+'/rotate','POST',{revision:a.revision})).json();
+    const next=password+'-changed';
+    const change=await req('/api/manage/password','POST',{currentPassword:password,newPassword:next,confirmPassword:next},{Origin:server.url});
+    assert.equal(change.status,200);
+    assert.equal((await req('/api/manage/frames')).status,401);
+    assert.equal((await anonymous(d.images[0])).status,200);
+    const fresh=await anonymous('/api/login','POST',{password:next});
+    const updated=client(server,fresh.headers.get('set-cookie').split(';')[0]);
+    assert.equal((await updated('/api/manage/catalog?source=immich')).status,200);
+    const rotated=await(await updated('/api/manage/frames/'+a.id+'/rotate','POST',{revision:a.revision})).json();
     assert.equal((await anonymous(d.images[0])).status,404);
     assert.equal((await anonymous(rotated.displayPath)).status,200);
     assert.equal((await anonymous(metaPath)).status,404);
-    await req('/api/logout','POST',{});assert.equal((await req('/api/manage/frames')).status,401);
+    await updated('/api/logout','POST',{});assert.equal((await updated('/api/manage/frames')).status,401);
     await server.close();server=await start(dir);const locked=client(server);
     assert.equal((await(await locked('/api/session')).json()).locked,true);
     assert.equal((await locked('/api/manage/frames')).status,401);
@@ -150,5 +158,69 @@ test('non-loopback HTTP admin requires explicit private LAN opt-in; separate dis
     const cookie=login.headers.get('set-cookie').split(';')[0];const auth=(p,m,b,h)=>hostReq(p,m,b,{...h,Cookie:cookie});
     assert.equal((await auth('/api/manage/frames','GET',undefined,{Host:'192.168.1.20:8766'})).status,401);
     const s=await(await auth('/api/session','GET',undefined,{Host:'192.168.1.20:8765'})).json();assert.equal(s.displayOrigin,'http://192.168.1.20:8766');
+  }finally{if(server)await server.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('admin password change requires reauthentication, persists and revokes every session',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'frames-auth-'));
+  let server;
+  const path='/api/manage/password',dbFile=join(dir,'profiles.sqlite');
+  const next='synthetic-only-change-☀';
+  const payload={currentPassword:password,newPassword:next,confirmPassword:next};
+  const login=p=>client(server)('/api/login','POST',{password:p});
+  async function signedIn(p){
+    const response=await login(p);
+    assert.equal(response.status,200);
+    return client(server,response.headers.get('set-cookie').split(';')[0]);
+  }
+  try{
+    server=await start(dir);
+    assert.equal((await client(server)(path,'POST',payload,{Origin:server.url})).status,403);
+    await server.close();
+    server=await start(dir,password);
+    const a=await signedIn(password),b=await signedIn(password);
+    const frames=await(await a('/api/manage/frames')).json();
+    const origin={Origin:server.url};
+    const change=fields=>a(path,'POST',{...payload,...fields},origin);
+    assert.equal((await client(server)(path,'POST',payload,origin)).status,401);
+    assert.equal((await a(path,'POST',payload)).status,403);
+    assert.equal((await a(path,'POST',payload,{Origin:'https://example.invalid'})).status,403);
+    assert.equal((await change({currentPassword:'incorrect'})).status,401);
+    assert.equal((await change({confirmPassword:'mismatch'})).status,400);
+    for(const value of ['short',password,' '.repeat(20),'a'.repeat(257),null]){
+      assert.equal((await change({newPassword:value,confirmPassword:value})).status,400);
+    }
+    const response=await change({});
+    assert.equal(response.status,200);
+    assert.match(response.headers.get('set-cookie'),/Max-Age=0/);
+    assert.deepEqual(await response.json(),{ok:true});
+    for(const req of [a,b])assert.equal((await req('/api/manage/frames')).status,401);
+    assert.equal((await login(password)).status,401);
+    await signedIn(next);
+    await server.close();
+    const backup=await readFile(dbFile);
+    assert.ok(!backup.includes(Buffer.from(next)));
+    server=await start(dir);
+    assert.equal((await client(server)('/api/manage/frames')).status,401);
+    await server.close();
+    server=await start(dir,password);
+    assert.equal((await login(password)).status,401);
+    const restored=await signedIn(next);
+    assert.deepEqual(await(await restored('/api/manage/frames')).json(),frames);
+    const replacement=next+'-second';
+    assert.equal((await restored(path,'POST',{currentPassword:next,newPassword:replacement,confirmPassword:replacement},{Origin:server.url})).status,200);
+    assert.equal((await login(next)).status,401);
+    await signedIn(replacement);
+    await server.close();
+    // Exercise offline owner recovery and a restore of the pre-recovery database.
+    const db=new DatabaseSync(dbFile);
+    db.prepare("DELETE FROM frame_schema WHERE key='admin_verifier'").run();db.close();
+    server=await start(dir,password);
+    await signedIn(password);
+    await server.close();
+    await writeFile(dbFile,backup);
+    server=await start(dir,password);
+    await signedIn(next);
+    assert.equal((await login(password)).status,401);
   }finally{if(server)await server.close();await rm(dir,{recursive:true,force:true});}
 });

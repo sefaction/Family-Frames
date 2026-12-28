@@ -10,15 +10,64 @@ function input(type,value=''){const i=el('input');i.type=type;i.value=value;retu
 function select(options,value){const s=el('select');for(const [v,n] of options){const o=el('option',n);o.value=v;s.append(o);}s.value=value;return s;}
 const multi=(options,values)=>{const s=el('select');s.multiple=true;s.size=Math.min(5,Math.max(2,options.length));for(const o of options){const x=el('option',o.name);x.value=o.id;x.selected=values.includes(o.id);s.append(x);}return s;};
 const picked=s=>Array.from(s.selectedOptions,x=>x.value);
-async function login(){
-  workspace.replaceChildren();const form=el('form',null,'panel login'),pass=input('password');pass.required=true;pass.autocomplete='current-password';const submit=el('button','Unlock settings');submit.type='submit';const status=el('p','','status');status.setAttribute('role','status');form.append(el('h2','Admin sign-in'),label('Password',pass),submit,status);workspace.append(form);form.addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login','POST',{password:pass.value});pass.value='';await load();}catch(err){status.textContent=err.message;}});pass.focus();
+function passwordPanel(toggle,secure){
+  const form=el('form',null,'panel password-panel');
+  form.id='change-password';form.hidden=true;
+  toggle.setAttribute('aria-controls',form.id);
+  toggle.setAttribute('aria-expanded','false');
+  const current=input('password'),next=input('password'),confirm=input('password');
+  current.autocomplete='current-password';
+  for(const field of [next,confirm]){
+    field.autocomplete='new-password';field.minLength=12;field.maxLength=256;
+  }
+  for(const field of [current,next,confirm])field.required=true;
+  const submit=el('button','Update password','primary'),cancel=button('Cancel','secondary');
+  submit.type='submit';
+  const status=el('p','','status');status.setAttribute('role','status');
+  form.append(el('h2','Change admin password'),
+    el('p','Use 12 to 256 characters. All admins will be signed out. Save any frame edits first.','muted'));
+  if(!secure&&location.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(location.hostname))
+    form.append(el('p','This connection is unencrypted. Use HTTPS to protect your passwords.','muted'));
+  form.append(label('Current password',current),label('New password',next),
+    label('Confirm new password',confirm),submit,cancel,status);
+  function show(open){
+    form.reset();status.textContent='';form.hidden=!open;
+    toggle.setAttribute('aria-expanded',String(open));
+    (open?current:toggle).focus();
+  }
+  toggle.onclick=()=>show(form.hidden);
+  cancel.onclick=()=>show(false);
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    if(next.value!==confirm.value){status.textContent='New passwords do not match';confirm.focus();return;}
+    submit.disabled=toggle.disabled=cancel.disabled=true;
+    status.textContent='Saving…';
+    try{
+      await api('/api/manage/password','POST',{
+        currentPassword:current.value,newPassword:next.value,confirmPassword:confirm.value
+      });
+      form.reset();
+      await login('Password changed. Sign in with your new password.');
+    }catch(err){
+      current.value='';status.textContent=err.message;current.focus();
+    }finally{submit.disabled=toggle.disabled=cancel.disabled=false;}
+  });
+  return form;
+}
+async function login(message=''){
+  workspace.replaceChildren();const form=el('form',null,'panel login'),pass=input('password');pass.required=true;pass.autocomplete='current-password';const submit=el('button','Unlock settings');submit.type='submit';const status=el('p','','status');status.setAttribute('role','status');status.textContent=message;form.append(el('h2','Admin sign-in'),label('Password',pass),submit,status);workspace.append(form);form.addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login','POST',{password:pass.value});pass.value='';await load();}catch(err){status.textContent=err.message;}});pass.focus();
 }
 async function load(){
   const session=await api('/api/session');if(session.locked){workspace.textContent='Live configuration is locked. Restore FRAME_ADMIN_PASSWORD and restart on the private server.';return;}if(!session.authenticated)return login();
   const [state,frames,demo]=await Promise.all([api('/api/manage/connection'),api('/api/manage/frames'),api('/api/manage/catalog?source=demo')]);
   const header=el('section',null,'toolbar'), count=el('p',frames.length+' configured frames','muted'),add=button('+ New frame','primary');
   header.append(count,add);
-  if(session.requiresLogin){const logout=button('Sign out','secondary');logout.onclick=async()=>{await api('/api/logout','POST',{});await load();};header.append(logout);}
+  let passwordForm;
+  if(session.requiresLogin){
+    const toggle=button('Change password','secondary');
+    passwordForm=passwordPanel(toggle,session.secure);
+    header.append(toggle);
+    const logout=button('Sign out','secondary');logout.onclick=async()=>{await api('/api/logout','POST',{});await load();};header.append(logout);}
   const connection=el('section',null,'panel connection');
   const badge=el('span',state.connected?'Connected • '+state.version:'Not connected','badge '+(state.connected?'success':''));
   connection.append(el('h2','Immich connection'),badge,el('p',session.liveConnectionEnabled?'Connect a self-hosted Immich server with a read-only API key. The key is kept on the server.':'Synthetic mode. Configure FRAME_ADMIN_PASSWORD in the private server environment before enabling a live connection.','muted'));
@@ -39,6 +88,7 @@ async function load(){
   }
   let liveCatalog;const catalog=async source=>source==='demo'?demo:(liveCatalog??=(api('/api/manage/catalog?source=immich')));
   const grid=el('section',null,'profiles');workspace.replaceChildren(header,connection,grid);
+  if(passwordForm)header.after(passwordForm);
   let creating=false;
   add.onclick=async()=>{if(creating)return;creating=true;add.disabled=true;const card=await makeCard({name:'',fit:'contain',interval:15,enabled:true,source:'demo',albums:[],people:[],allPeople:false},true,catalog,state,session.displayOrigin);grid.prepend(card);card.querySelector('input').focus();const cancel=button('Cancel','secondary');cancel.onclick=()=>{card.remove();creating=false;add.disabled=false;};card.append(cancel);};
   for(const frame of frames)grid.append(await makeCard(frame,false,catalog,state,session.displayOrigin));
