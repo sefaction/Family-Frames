@@ -26,12 +26,13 @@ export function playbackStore(db){
   return {
     trail:id=>recent.all(id,180).map(row=>row.asset),
     recent:id=>recent.all(id,20),
-    shown(id,asset){
+    shown(id,asset,companion){
       const [last]=recent.all(id,1);
       const now=Date.now();
       if(last&&last.asset===asset)return;
       // Bound writes even if a player sends duplicate or rapid reports.
       if(last&&now>=last.shown_at&&now-last.shown_at<250)return;
+      if(companion&&companion!==asset)record.run(id,companion,now);
       record.run(id,asset,now);
     },
     order(id,ids){

@@ -1,3 +1,4 @@
+import {style,framing} from './style.mjs';
 import {localDay,allowed,plan,celebrate} from './stories.mjs';
 import {mix,preferences} from './selection.mjs';
 import { makeVerifier, matchesVerifier } from './password.mjs';
@@ -10,14 +11,14 @@ import { demoCatalog,demoSelection,demoDetails,displaySettings,openStore } from 
 import { immichClient,encryptSecret,decryptSecret,uuid } from './immich.mjs';
 
 import { demoLandscape } from './demo-art.mjs';
-const files={'/admin.css':['admin.css','text/css; charset=utf-8'],'/admin.js':['admin.js','text/javascript; charset=utf-8'],'/display.js':['display.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+const files={'/photo-style.js':['photo-style.js','text/javascript; charset=utf-8'],'/admin.css':['admin.css','text/css; charset=utf-8'],'/admin.js':['admin.js','text/javascript; charset=utf-8'],'/display.js':['display.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 const send=(res,code,body,type='text/plain; charset=utf-8',extra={})=>{
   res.writeHead(code,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
     'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",...extra});res.end(body);
 };
 const json=(res,code,data,extra)=>send(res,code,JSON.stringify(data),'application/json; charset=utf-8',extra);
 const html=(res,body)=>send(res,200,body,'text/html; charset=utf-8');
-const render=(title,body,script)=>'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><link rel="stylesheet" href="'+(script==='/admin.js'?'/admin.css':'/style.css')+'"></head><body>'+body+(script?'<script src="'+script+'"></script>':'')+'</body></html>';
+const render=(title,body,script)=>'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><link rel="stylesheet" href="'+(script==='/admin.js'?'/admin.css':'/style.css')+'"></head><body>'+body+(script?'<script src="/photo-style.js"></script><script src="'+script+'"></script>':'')+'</body></html>';
 const validList=a=>Array.isArray(a)&&a.length<=100&&a.every(x=>typeof x==='string'&&x.length<=80)&&new Set(a).size===a.length;
 function frameInput(v,previous,prior){
   if(!v||typeof v.name!=='string'||v.name.trim().length===0||v.name.trim().length>80||!['contain','cover'].includes(v.fit)||!Number.isInteger(v.interval)||v.interval<2||v.interval>300||typeof v.enabled!=='boolean'||!['demo','immich'].includes(v.source)||!validList(v.albums)||!validList(v.people)||typeof v.allPeople!=='boolean')throw Error('Invalid frame settings');
@@ -100,10 +101,24 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     const p=store.provider();
     if(!adminPassword||!p||(!frame.albums.length&&!frame.people.length))return {ids:[],providerRevision:null};
     const old=cache.get(frame.id);
-    if(old&&(!forStory||old.rich)&&old.revision===frame.revision&&old.providerRevision===p.revision&&old.until>Date.now())return old;
+    if(old&&old.revision===frame.revision&&old.providerRevision===p.revision&&old.until>Date.now()){
+      if(!forStory||old.rich)return old;
+      if(forStory==='draft'){
+        // A preview must not replace the batch already served to a player.
+        const details=new Map(old.details),client=providerClient(p);
+        await Promise.all(old.ids.slice(0,2).map(async id=>{
+          const extra=new Map();
+          try{
+            const exact=await client.select(frame.albums,frame.people,frame.allPeople,id,extra,true);
+            if(exact.includes(id))details.set(id,extra.get(id));
+          }catch{/* Preserve full fit when extra metadata is unavailable. */}
+        }));
+        return {...old,details};
+      }
+    }
     const details=new Map(),client=providerClient(p);
     const o=frame.preferences;
-    const rich=Boolean(forStory||o.balance||o.spaceBursts||o.minPeople||o.memories||o.birthday||stories.get(frame).length);
+    const rich=Boolean(o.smartFit||o.portraits||forStory||o.balance||o.spaceBursts||o.minPeople||o.memories||o.birthday||stories.get(frame).length);
     const ids=(await client.select(frame.albums,frame.people,frame.allPeople,null,details,rich))
       .filter(id=>!hidden.has(id)&&allowed(details.get(id),o));
     // Continue a short sequence across random sample rotation, but only on
@@ -167,7 +182,9 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           cached?.revision===frame.revision&&cached.until>Date.now()&&
           cached.providerRevision===store.provider()?.revision?cached.ids:[];
         if(!batch.includes(body.asset)||store.selection.hidden(frame.id).some(r=>r.asset===body.asset))return json(res,404,{error:'Photo unavailable'});
-        store.playback.shown(frame.id,body.asset);
+        if(body.pair&&(!frame.preferences.portraits||!batch.includes(body.pair)||store.selection.hidden(frame.id).some(r=>r.asset===body.pair)))
+          return json(res,404,{error:'Photo unavailable'});
+        store.playback.shown(frame.id,body.asset,body.pair);
         if(body.story===true){
           stories.advance(frame,body.asset);
           const [next]=stories.get(frame);
@@ -247,6 +264,15 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           if(!admin(req))return json(res,401,{error:'Admin authorization required'});
           return json(res,201,attachLink(store.create(f)));
         }
+        const focus=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/focus$/);
+        if(focus&&req.method==='POST'){
+          const b=await readJson(req),frame=store.byId(focus[1]);
+          if(!admin(req)||req.headers.origin!==managementOrigin(req))return json(res,403,{error:'Admin origin required'});
+          if(!frame?.enabled||frame.revision!==b?.revision||!Number.isSafeInteger(b.seq)||!store.selection.focus(frame,b.seq,b.point))
+            return json(res,409,{error:'Refresh before adjusting focus.'});
+          cache.delete(frame.id);
+          return json(res,200,{revision:frame.revision+1});
+        }
         const story=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/story$/);
         if(story&&req.method==='POST'){
           const b=await readJson(req),frame=store.byId(story[1]);
@@ -316,7 +342,8 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       if(display&&req.method==='GET'){
         const frame=store.byToken(display[1]);if(!frame)return json(res,404,{error:'Frame not found or disabled'});
         try{
-          const data=await getAssets(frame);if(!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Frame changed'});
+          const draft=admin(req)&&new URL(req.url,'http://localhost').searchParams.get('layout')==='1';
+          const data=await getAssets(frame,draft?'draft':false);if(!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Frame changed'});
           const smart=new URL(req.url,'http://localhost').searchParams.get('smart')==='1';
           let ids=smart?mix(store.playback.order(frame.id,data.ids),data.details,store.playback.trail(frame.id),
             frame.preferences,data.fresh,store.selection.turn(frame.id)):data.ids;
@@ -328,7 +355,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
             if(first&&ids.includes(first)){ids=[first];story=true;}
             else if(first)stories.clear(frame.id);
           }
-          return json(res,200,{...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
+          return json(res,200,{...(smart?{style:style(opts),...framing(store.selection,draft&&admin(req)?{...frame,preferences:{...opts,smartFit:true,portraits:true}}:frame,data,ids)}:{}),...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
         }catch{return json(res,503,{error:'Selected photo source is unavailable'});}
       }
       const meta=path.match(/^\/api\/photo-info\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);
