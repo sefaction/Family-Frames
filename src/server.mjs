@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { demoCatalog,demoSelection,demoDetails,displaySettings,openStore } from './frames.mjs';
 import { immichClient,encryptSecret,decryptSecret,uuid } from './immich.mjs';
 
+import { ageAtCapture } from './age.mjs';
 import { demoLandscape } from './demo-art.mjs';
 const files={'/admin.css':['admin.css','text/css; charset=utf-8'],'/admin.js':['admin.js','text/javascript; charset=utf-8'],'/display.js':['display.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 const send=(res,code,body,type='text/plain; charset=utf-8',extra={})=>{
@@ -31,7 +32,23 @@ const cleanText=(value,max=160)=>typeof value==='string'?value.trim().slice(0,ma
 export function photoInfo(asset,options){
   const details=asset?.exifInfo??{},out={};
   if(options.date){const date=cleanText(asset?.localDateTime||details.dateTimeOriginal||asset?.fileCreatedAt,40).slice(0,10);if(/^\d{4}-\d{2}-\d{2}$/.test(date))out.date=date;}
-  if(options.people&&Array.isArray(asset?.people))out.people=[...new Set(asset.people.filter(p=>p&&!p.isHidden).map(p=>cleanText(p.name,80)).filter(Boolean))].slice(0,12);
+  if((options.people||options.age)&&Array.isArray(asset?.people)){
+    const labels=new Map();
+    for(const person of asset.people){
+      const name=cleanText(person?.name,80);
+      if(!name||person.isHidden)continue;
+      // Ambiguous duplicate names must not get another person's age.
+      const age=options.age&&!labels.has(name)
+        ?ageAtCapture(person.birthDate,asset.localDateTime||details.dateTimeOriginal):null;
+      labels.set(name,age);
+    }
+    const people=[...labels].slice(0,12);
+    if(options.people)out.people=people.map(([name])=>name);
+    if(options.age){
+      const ages=people.map(([,age])=>age);
+      if(ages.some(Boolean))out.ages=options.people?ages:ages.filter(Boolean);
+    }
+  }
   if(options.location)out.location=[...new Set([details.city,details.state,details.country].map(v=>cleanText(v,100)).filter(Boolean))].join(', ');
   if(options.caption)out.caption=cleanText(details.description,240);
   return out;
@@ -210,7 +227,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         const data=await getAssets(frame);
         if(!assertCurrent(frame,data.providerRevision)||!data.ids.includes(meta[2]))return json(res,404,{error:'Image not assigned to this frame'});
         const options=frame.display;
-        if(!options.date&&!options.people&&!options.location&&!options.caption)return json(res,200,{});
+        if(!options.age&&!options.date&&!options.people&&!options.location&&!options.caption)return json(res,200,{});
         if(frame.source==='demo')return json(res,200,photoInfo(demoDetails(meta[2]),options));
         const p=store.provider();if(!p||p.revision!==data.providerRevision)return json(res,409,{error:'Connection changed'});
         try{

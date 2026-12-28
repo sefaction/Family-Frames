@@ -48,13 +48,15 @@ test('legacy migration, independently managed persistent frame URLs, media isola
     assert.deepEqual(await(await req('/api/photo-info/'+d.images[0].slice(7))).json(),{});
     assert.equal((await req('/api/photo-info/'+d.images[0].slice(7).replace(a.displayPath.slice(9),b.displayPath.slice(9)))).status,404);
     assert.equal((await req(d.images[0].replace(a.displayPath.slice(9),b.displayPath.slice(9)))).status,404);
-    const next={...settings('Renamed A','demo',['demo-landscapes']),revision:a.revision,fit:'cover',interval:17,display:{clock:false,date:true,people:true,location:true,caption:true,transition:'slide',duration:500,backdrop:'solid',clockFormat:'24h',overlaySize:'large'}};
+    const next={...settings('Renamed A','demo',['demo-landscapes']),revision:a.revision,fit:'cover',interval:17,display:{clock:false,date:true,age:true,people:true,location:true,caption:true,transition:'slide',duration:500,backdrop:'solid',clockFormat:'24h',overlaySize:'large'}};
     const saved=await(await req('/api/manage/frames/'+a.id,'PUT',next)).json();
     assert.equal(saved.displayPath,a.displayPath);
     assert.equal(saved.display.transition,'slide');assert.equal(saved.display.clock,false);
     assert.equal((await req('/api/manage/frames/'+a.id,'PUT',{...next,revision:saved.revision,display:{duration:99999}})).status,400);
     assert.equal((await req('/api/manage/frames/'+a.id,'PUT',{...next,revision:saved.revision,display:{unexpected:true}})).status,400);
     const details=await(await req('/api/photo-info/'+d.images[0].slice(7))).json();
+    assert.equal(details.ages[0],'3 years, 4 months');
+    assert.equal(b.display.age,false);
     assert.equal(details.location,'Example City, Example Region, Example Country');assert.ok(details.people.length);assert.equal(details.caption,'A sample photograph');
     assert.equal((await req('/api/manage/frames/'+a.id,'PUT',next)).status,409);
     assert.equal((await req('/api/manage/frames/'+a.id,'PUT',{...next,revision:saved.revision,interval:0})).status,400);
@@ -71,7 +73,9 @@ test('legacy migration, independently managed persistent frame URLs, media isola
     const after=(await(await req('/api/manage/frames')).json()).find(x=>x.id===a.id);
     assert.equal(after.name,'Renamed A');assert.equal(after.interval,17);assert.equal(after.displayPath,rotated.displayPath);assert.deepEqual(after.display,saved.display);
     assert.equal((await req('/api/photo-info/'+d.images[0].slice(7))).status,404);
-    const oldDb=new DatabaseSync(join(dir,'profiles.sqlite'));oldDb.exec('VACUUM INTO '+JSON.stringify(join(dir,'backup.sqlite')).replaceAll('"',"'"));oldDb.close();
+    const oldDb=new DatabaseSync(join(dir,'profiles.sqlite'));
+    assert.ok(!JSON.parse(oldDb.prepare('SELECT settings FROM frame_display_options WHERE frame_id=?').get(a.id).settings).age);
+    oldDb.exec('VACUUM INTO '+JSON.stringify(join(dir,'backup.sqlite')).replaceAll('"',"'"));oldDb.close();
     const backupDir=await mkdtemp(join(tmpdir(),'family-frames-backup-'));
     try{const {copyFile}=await import('node:fs/promises');await copyFile(join(dir,'backup.sqlite'),join(backupDir,'profiles.sqlite'));const restored=await start(backupDir);try{const r=(await(await client(restored)('/api/manage/frames')).json()).find(x=>x.id===a.id);assert.equal(r.displayPath,rotated.displayPath);assert.deepEqual(r.display,saved.display);}finally{await restored.close();}}finally{await rm(backupDir,{force:true,recursive:true});}
     const disabled=await(await req('/api/manage/frames/'+b.id,'PUT',{...settings('New B','demo',['demo-coast']),enabled:false,revision:b.revision})).json();
@@ -94,7 +98,7 @@ test('authenticated read-only Immich connection, catalog, strict filtered source
       assert.ok(body.filter.or.length>0);const branches=body.filter.or;
       return json(branches[0].albumIds?.any.includes(aID)?[{id:xID,type:'IMAGE',visibility:'timeline'}]:[{id:yID,type:'IMAGE',visibility:'timeline'}]);
     }
-    if(u.pathname==='/api/assets/'+xID)return json({id:xID,type:'IMAGE',visibility:'timeline',localDateTime:'2021-08-09T14:00:00.000Z',ownerId:'private-owner',originalPath:'/private/not-a-photo-path',exifInfo:{city:'Sample City',state:'Sample State',country:'Sample Country',latitude:12.34,longitude:56.78,description:'Synthetic caption'},people:[{id:pID,name:'Sample Person'},{id:'hidden',name:'Hidden Person',isHidden:true}]});
+    if(u.pathname==='/api/assets/'+xID)return json({id:xID,type:'IMAGE',visibility:'timeline',localDateTime:'2021-08-09T14:00:00.000Z',ownerId:'private-owner',originalPath:'/private/not-a-photo-path',exifInfo:{city:'Sample City',state:'Sample State',country:'Sample Country',latitude:12.34,longitude:56.78,description:'Synthetic caption'},people:[{id:pID,name:'Sample Person',birthDate:'2018-04-09'},{id:'hidden',name:'Hidden Person',isHidden:true}]});
     if(u.pathname==='/api/assets/'+xID+'/thumbnail'){res.setHeader('Content-Type','image/png');return res.end(Buffer.from('synthetic-image'));}
     if(u.pathname==='/api/assets/'+yID+'/thumbnail'){res.writeHead(302,{Location:target.url+'/image'});return res.end();}
     res.statusCode=404;res.end();
@@ -110,7 +114,7 @@ test('authenticated read-only Immich connection, catalog, strict filtered source
     const info=await result.json();assert.equal(info.version,'4.0.0');assert.equal(info.albumCount,2);assert.ok(!JSON.stringify(info).includes(sampleKey));
     assert.ok(!(await readFile(join(dir,'profiles.sqlite'))).includes(Buffer.from(sampleKey)));
     const catalog=await(await req('/api/manage/catalog?source=immich')).json();assert.equal(catalog.albums.length,2);assert.equal(catalog.people.length,1);
-    const a=await(await req('/api/manage/frames','POST',{...settings('Live A','immich',[aID],[pID]),display:{date:true,people:true,location:true,caption:true}})).json();
+    const a=await(await req('/api/manage/frames','POST',{...settings('Live A','immich',[aID],[pID]),display:{date:true,age:true,people:true,location:true,caption:true}})).json();
     const b=await(await req('/api/manage/frames','POST',settings('Live B','immich',[bID]))).json();
     const empty=await(await req('/api/manage/frames','POST',settings('Live Empty','immich'))).json();
     const before=requests.length;
@@ -119,7 +123,7 @@ test('authenticated read-only Immich connection, catalog, strict filtered source
     assert.equal((await anonymous(d.images[0])).status,200);
     const metaPath='/api/photo-info/'+d.images[0].slice(7);
     const metadata=await(await anonymous(metaPath)).json();
-    assert.deepEqual(metadata,{date:'2021-08-09',people:['Sample Person'],location:'Sample City, Sample State, Sample Country',caption:'Synthetic caption'});
+    assert.deepEqual(metadata,{ages:['3 years, 4 months'],date:'2021-08-09',people:['Sample Person'],location:'Sample City, Sample State, Sample Country',caption:'Synthetic caption'});
     assert.ok(!JSON.stringify(metadata).includes('private-owner'));assert.ok(!JSON.stringify(metadata).includes('12.34'));
     const beforeMeta=requests.length;
     assert.equal((await anonymous(metaPath.replace(a.displayPath.slice(9),b.displayPath.slice(9)))).status,404);

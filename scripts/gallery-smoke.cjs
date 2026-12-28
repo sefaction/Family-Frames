@@ -25,9 +25,12 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
   await checkWidth('home');await click('Edit Demo alpha');await page.locator('aside img').waitFor();await checkWidth('edit');
   await click('Next photo');await page.getByText(/2 of 2/).waitFor();
   await click('Look');await page.getByLabel('Image fit').selectOption('cover');
+  await page.getByText('Age at capture',{exact:true}).click();
   await click('Timing');await fill('Seconds per photo','21');
   await fill('Transition duration (ms)','');
   await page.getByRole('combobox',{name:'Transition',exact:true}).selectOption('cut');await click('Apply to frame');await ready();
+  const alpha=page.locator('article').filter({hasText:'Demo alpha'});
+  await alpha.getByText('3 years, 4 months',{exact:true}).waitFor();
   const after=await profiles();
   assert.equal(after.find(x=>x.id==='alpha').interval,21);
   assert.equal(after.find(x=>x.id==='alpha').displayPath,a.displayPath);
@@ -35,6 +38,8 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
   const display=await browser.newPage({viewport:{width:800,height:480}});
   display.setDefaultTimeout(6000);
   await display.goto(url+a.displayPath);await display.waitForSelector('.photo-layer.visible .fit-cover');
+  await display.getByText('3 years, 4 months',{exact:true}).waitFor();
+  assert.equal(await display.locator('.people').count(),0);
   await display.close();
   await page.setViewportSize({width:375,height:812});await checkWidth('mobile');
   await click('+ New frame');await fill('Frame name','New frame example');
@@ -43,6 +48,7 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
   await fill('Search albums and people','Person B');await page.getByText('Sample person B').click();
   await checkWidth('create');await click('Create frame');await page.getByLabel('Private display URL').waitFor();
   const child=(await profiles()).find(x=>x.name==='New frame example');
+  assert.equal(child.display.age,false);
   assert.notEqual(child.displayPath,a.displayPath);assert.equal(child.interval,21);
   assert.deepEqual(child.albums,['demo-coast']);assert.deepEqual(child.people,['demo-person-b']);
   const oldPath=child.displayPath;

@@ -8,3 +8,10 @@ Photo details come from the existing read-only Immich key via `GET /assets/{id}`
 Storage uses an additive `frame_display_options` table, separate from the prior frames and provider tables. Prior installations retain tokens, source selections and credentials. Older images ignore the additional table, and returning to this image restores the choices. Keep the normal private appdata backup before upgrading.
 
 The dashboard shows a static saved-image preview; use Open display to test animation and backdrop at the intended aspect ratio. Test on the actual Frameo browser separately, including cold reboot, reconnect and the 60-second provider pool refresh.
+## Age at capture
+
+Under Edit → Look, opt in to **Age at capture** for one frame. Save before previewing newly enabled fields. The server uses the birthday supplied with a named, visible person on the authorized asset and the photo's local calendar date. It sends only formatted ages. People controls names separately. Enabling both age and capture date can give viewers an approximate birth month.
+
+Missing birthdays, ambiguous names, unsupported provider responses, invalid dates and dates before birth produce no age. The first month reads “Under 1 month”. A month ending before the birth day counts its last day as the anniversary. No provider writes or additional permissions are requested.
+
+A separate SQLite table stores the per-frame opt-in only. Back up the private data directory before release. Prior images ignore the extra table, so an earlier opt-in resumes after upgrading again. Existing profiles default to off.
