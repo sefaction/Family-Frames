@@ -76,7 +76,7 @@
       xhr.onload=function(){if(current===url&&xhr.status===200)confirmed=url;};
       xhr.timeout=5000;
       xhr.setRequestHeader('Content-Type','application/json');
-      xhr.send(JSON.stringify({asset:url.slice(url.lastIndexOf('/')+1),revision:c.revision}));
+      xhr.send(JSON.stringify({asset:url.slice(url.lastIndexOf('/')+1),revision:c.revision,story:Boolean(c.story)}));
     }catch(e){}
   }
   function markFailed(url){
@@ -129,9 +129,16 @@
       if(!c.images.length){neutral('No matching images');schedule(4000);return;}
       if(oldConfig&&oldConfig.revision!==c.revision){neutral('Updating frame.');old='';back=[];forward=[];recent=[];failed=[];}
       var index=c.images.indexOf(old);
+      if(c.story&&(!oldConfig||!oldConfig.story)){neutral('Starting story.');index=-1;old='';}
+      if(oldConfig&&oldConfig.story&&old&&direction===0&&index===-1&&oldConfig.revision===c.revision){
+        schedule(paused?4000:Math.min(4000,Math.max(50,nextDue-Date.now())));return;
+      }
       if(direction===0&&index!==-1){schedule(paused?4000:Math.min(4000,Math.max(50,nextDue-Date.now())));return;}
       var next=choose(c.images,direction);
-      if(next===current&&active){hold(c);return;}
+      if(next===current&&active){
+        if(c.story&&confirmed!==current)report(current,c);
+        hold(c);return;
+      }
       var img=new Image(),deadline=setTimeout(function(){if(generation===seq){seq++;markFailed(next);neutral('Image unavailable. Reconnecting.');schedule(4000);}},10000);
       img.alt='';
       img.onload=function(){clearTimeout(deadline);if(generation!==seq)return;present(img,next,c);remember(old,next,direction);report(next,c);hold(c);};

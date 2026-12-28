@@ -1,3 +1,4 @@
+import {localDay,allowed,plan,celebrate} from './stories.mjs';
 import {mix,preferences} from './selection.mjs';
 import { makeVerifier, matchesVerifier } from './password.mjs';
 import { createServer } from 'node:http';
@@ -80,27 +81,41 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
   async function checkSources(f){
     const p=store.provider(), cat=await sourceCatalog(f.source);
     if(f.source==='immich'&&store.provider()?.revision!==p?.revision)throw Error('Connection changed; reload sources');
+    if(f.preferences.birthday&&!cat.people.some(p=>p.id===f.preferences.birthday))throw Error('Invalid frame birthday selection');
     if(!f.albums.every(id=>cat.albums.some(a=>a.id===id))||!f.people.every(id=>cat.people.some(a=>a.id===id)))throw Error('A selected source is unavailable; refresh the catalog');
   }
   function assertCurrent(frame,providerRevision){
     const current=store.byToken(frame.token);
     return current&&current.revision===frame.revision&&(!providerRevision||store.provider()?.revision===providerRevision);
   }
-  async function getAssets(frame){
+  const stories=store.selection.stories;
+  const sample=id=>({...demoDetails(id),localDateTime:({forest:'2025-05-18',ocean:'2023-03-12',sunset:'2026-06-10'})[id]||'2024-05-18',
+    people:demoDetails(id).people.map(p=>({...p,birthDate:p.id==='demo-person-a'?'2021-01-18':'2022-02-15'}))});
+  async function getAssets(frame,forStory=false){
     const hidden=new Set(store.selection.hidden(frame.id).map(r=>r.asset));
     if(frame.source==='demo'){
-      const ids=demoSelection(frame).filter(id=>!hidden.has(id));
-      return {ids,details:new Map(ids.map(id=>[id,demoDetails(id)])),providerRevision:null};
+      const ids=demoSelection(frame).filter(id=>!hidden.has(id)&&allowed(sample(id),frame.preferences));
+      return {ids,details:new Map(ids.map(id=>[id,sample(id)])),providerRevision:null};
     }
     const p=store.provider();
     if(!adminPassword||!p||(!frame.albums.length&&!frame.people.length))return {ids:[],providerRevision:null};
     const old=cache.get(frame.id);
-    if(old&&old.revision===frame.revision&&old.providerRevision===p.revision&&old.until>Date.now())return old;
+    if(old&&(!forStory||old.rich)&&old.revision===frame.revision&&old.providerRevision===p.revision&&old.until>Date.now())return old;
     const details=new Map(),client=providerClient(p);
-    const ids=(await client.select(frame.albums,frame.people,frame.allPeople,null,details)).filter(id=>!hidden.has(id));
+    const o=frame.preferences;
+    const rich=Boolean(forStory||o.balance||o.spaceBursts||o.minPeople||o.memories||o.birthday||stories.get(frame).length);
+    const ids=(await client.select(frame.albums,frame.people,frame.allPeople,null,details,rich))
+      .filter(id=>!hidden.has(id)&&allowed(details.get(id),o));
+    // Continue a short sequence across random sample rotation, but only on
+    // positive, freshly filtered exact matches. Never trust a saved ID alone.
+    const wanted=stories.get(frame)[0];
+    if(wanted&&!hidden.has(wanted)&&!ids.includes(wanted)){
+      const exact=await client.select(frame.albums,frame.people,frame.allPeople,wanted,details,true);
+      if(exact.includes(wanted)&&allowed(details.get(wanted),o))ids.push(wanted);
+    }
     if(!assertCurrent(frame,p.revision))throw Error('Frame configuration changed');
     const fresh=frame.preferences.newEvery?store.selection.observe(frame.id,ids):new Set();
-    const entry={ids,details,fresh,revision:frame.revision,providerRevision:p.revision,until:Date.now()+60000};
+    const entry={ids,details,fresh,rich,revision:frame.revision,providerRevision:p.revision,until:Date.now()+60000};
     cache.set(frame.id,entry);return entry;
   }
   async function history(req,res,id,seq,hidden){
@@ -112,7 +127,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     const row=rows.find(item=>item.seq===Number(seq));
     if(!row)return missing();
     if(frame.source==='demo'){
-      if(!demoSelection(frame).includes(row.asset))return missing();
+      if(!demoSelection(frame).includes(row.asset)||!allowed(sample(row.asset),frame.preferences))return missing();
       return send(res,200,demoLandscape(row.asset),'image/svg+xml');
     }
     // A previous appearance never authorizes a photo. Recheck the exact
@@ -123,8 +138,9 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       (hidden?store.selection.hidden(id):store.playback.recent(id)).some(item=>item.seq===row.seq);
     try{
       const provider=providerClient(p);
-      const ids=await provider.select(frame.albums,frame.people,frame.allPeople,row.asset);
-      if(!ids.includes(row.asset)||!current())return missing();
+      const details=new Map();
+      const ids=await provider.select(frame.albums,frame.people,frame.allPeople,row.asset,details,Boolean(frame.preferences.minPeople));
+      if(!ids.includes(row.asset)||!allowed(details.get(row.asset),frame.preferences)||!current())return missing();
       const image=await provider.thumbnail(row.asset);
       if(!current())return missing();
       return send(res,200,image.bytes,image.type);
@@ -147,11 +163,16 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         // Only accept a member of a batch already served to this frame. Never
         // make a provider request in response to a playback report.
         const cached=cache.get(frame.id);
-        const batch=frame.source==='demo'?demoSelection(frame):
+        const batch=frame.source==='demo'?demoSelection(frame).filter(id=>allowed(sample(id),frame.preferences)):
           cached?.revision===frame.revision&&cached.until>Date.now()&&
           cached.providerRevision===store.provider()?.revision?cached.ids:[];
         if(!batch.includes(body.asset)||store.selection.hidden(frame.id).some(r=>r.asset===body.asset))return json(res,404,{error:'Photo unavailable'});
         store.playback.shown(frame.id,body.asset);
+        if(body.story===true){
+          stories.advance(frame,body.asset);
+          const [next]=stories.get(frame);
+          if(next&&!batch.includes(next))cache.delete(frame.id);
+        }
         if(cached?.fresh?.delete(body.asset))store.selection.consumed(frame.id,body.asset);
         return json(res,200,{ok:true});
       }
@@ -226,6 +247,28 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           if(!admin(req))return json(res,401,{error:'Admin authorization required'});
           return json(res,201,attachLink(store.create(f)));
         }
+        const story=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/story$/);
+        if(story&&req.method==='POST'){
+          const b=await readJson(req),frame=store.byId(story[1]);
+          if(!admin(req)||req.headers.origin!==managementOrigin(req))return json(res,403,{error:'Admin origin required'});
+          if(!frame?.enabled||frame.revision!==b?.revision)return json(res,409,{error:'Refresh the frame first.'});
+          const today=localDay(frame.preferences.zone);
+          if(b.action==='cancel'){stories.clear(frame.id);return json(res,200,{ok:true});}
+          if(b.action==='dismiss'){
+            frame.preferences.dismissed=today;
+            const saved=store.update(frame.id,frame,frame.revision);
+            cache.delete(frame.id);return json(res,200,attachLink(saved));
+          }
+          const data=await getAssets(frame,true);
+          if(!admin(req)||!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Refresh the frame first.'});
+          const ids=plan(data.ids,data.details,b,today,store.playback.trail(frame.id));
+          if(b.action==='start'){
+            if(!['then','growing','same'].includes(b.mode)||!ids.length||JSON.stringify(ids)!==JSON.stringify(b.ids))
+              return json(res,409,{error:'Selection changed. Preview again before starting.'});
+            stories.start(frame,ids);
+          }
+          return json(res,200,{ids,active:stories.get(frame).length});
+        }
         const change=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/(hide|restore)$/);
         if(change&&req.method==='POST'){
           const body=await readJson(req);
@@ -275,9 +318,17 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         try{
           const data=await getAssets(frame);if(!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Frame changed'});
           const smart=new URL(req.url,'http://localhost').searchParams.get('smart')==='1';
-          const ids=smart?mix(store.playback.order(frame.id,data.ids),data.details,store.playback.trail(frame.id),
+          let ids=smart?mix(store.playback.order(frame.id,data.ids),data.details,store.playback.trail(frame.id),
             frame.preferences,data.fresh,store.selection.turn(frame.id)):data.ids;
-          return json(res,200,{...(frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
+          const opts=frame.preferences;
+          if(smart)ids=celebrate(ids,data.details,opts,store.selection.turn(frame.id),localDay(opts.zone));
+          let story=false;
+          if(smart){
+            const [first]=stories.get(frame);
+            if(first&&ids.includes(first)){ids=[first];story=true;}
+            else if(first)stories.clear(frame.id);
+          }
+          return json(res,200,{...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
         }catch{return json(res,503,{error:'Selected photo source is unavailable'});}
       }
       const meta=path.match(/^\/api\/photo-info\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);
@@ -287,7 +338,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         if(!assertCurrent(frame,data.providerRevision)||!data.ids.includes(meta[2]))return json(res,404,{error:'Image not assigned to this frame'});
         const options=frame.display;
         if(!options.date&&!options.people&&!options.location&&!options.caption)return json(res,200,{});
-        if(frame.source==='demo')return json(res,200,photoInfo(demoDetails(meta[2]),options));
+        if(frame.source==='demo')return json(res,200,photoInfo(sample(meta[2]),options));
         const p=store.provider();if(!p||p.revision!==data.providerRevision)return json(res,409,{error:'Connection changed'});
         try{
           const asset=await providerClient(p).details(meta[2]);
