@@ -110,6 +110,44 @@ function settings(session,state){
   const toggle=button('Change password','secondary');
   dialog.append(el('h3','Account'),toggle,passwordPanel(toggle,session.secure));
 }
+function playerPanel(frame){
+  const dialog=panel('Player controls'),note=el('p'),state=el('p'),notice=el('p','','status');
+  const photo=el('img',null,'now-photo'),buttons=el('div',null,'actions'),controls=el('div',null,'actions');
+  const base='/api/manage/frames/'+frame.id;
+  let busy=false,last=null,timer;
+  photo.hidden=true;photo.alt='Reported photo';
+  photo.onerror=()=>{photo.hidden=true;note.textContent='Reported photo unavailable';};
+  for(const name of ['Previous','Pause','Resume','Next'])buttons.append(action(name,()=>refresh(name.toLowerCase())));
+  const wake=action('Wake for 30 minutes',()=>refresh('wake'));
+  const resume=action('Follow schedule',()=>refresh('schedule'));
+  const release=action('Release pin',()=>refresh('release'));
+  controls.append(wake,resume,release);
+  dialog.append(el('h3',frame.name),state,photo,note,buttons,controls,notice);
+  async function refresh(action){
+    if(busy||!dialog.open)return;
+    busy=true;clearTimeout(timer);
+    try{
+      const r=await api(base+'/control',action?'POST':'GET',action?{action,minutes:30,revision:frame.revision}:undefined);
+      if(!dialog.open)return;
+      state.textContent=r.status+(r.lastSeen?' · Last seen '+new Date(r.lastSeen).toLocaleTimeString():'');
+      if(r.current){
+        if(last!==r.current.seq){last=r.current.seq;photo.hidden=false;photo.src=base+'/history/'+last;}
+        note.textContent=photo.hidden?'Photo unavailable':'Reported at '+new Date(r.current.shownAt).toLocaleTimeString();
+      }else{
+        last=null;photo.hidden=true;
+        note.textContent=r.clients>1?'Several displays are using this link. Use a different frame for each player.':'No current photo reported.';
+      }
+      for(const b of buttons.children)b.disabled=r.clients!==1||r.status==='Sleeping'||r.sleeping||Boolean(r.pin)||r.command?.status==='pending';
+      release.hidden=!r.pin;resume.hidden=!r.wake;wake.hidden=!r.sleeping;
+      notice.textContent=[r.command&&r.command.action+' · '+r.command.status,
+        r.pin&&'Pinned until '+new Date(r.pin).toLocaleTimeString(),
+        r.wake&&'Awake until '+new Date(r.wake).toLocaleTimeString()].filter(Boolean).join(' · ');
+    }catch(err){notice.textContent=err.message;photo.hidden=true;state.textContent='Status unavailable';last=null;}
+    finally{busy=false;if(dialog.open)timer=setTimeout(()=>refresh(),3500);}
+  }
+  dialog.addEventListener('close',()=>clearTimeout(timer));refresh();
+}
+
 async function recentPhotos(frame,hidden=false){
   const dialog=panel(hidden?'Hidden photos':'Recently shown');
   dialog.classList.add('history');
@@ -150,6 +188,20 @@ async function recentPhotos(frame,hidden=false){
     }
     modal.append(image,message,label('Across',x),label('Down',y),action('Save focus',()=>set(point)),action('Reset',()=>set(null),'plain'));
   },'plain');
+  const pin=action('Pin photo',()=>{
+    if(busy||!selected)return;
+    const modal=panel('Pin photo'),minutes=select([['5','5 minutes'],['15','15 minutes'],['30','30 minutes'],['60','1 hour'],['120','2 hours']],'15');
+    const note=el('p','Quiet hours still apply. Release early from Player.');
+    modal.append(label('Show for',minutes),note,action('Pin to frame',async()=>{
+      if(busy)return;
+      busy=true;
+      try{
+        await api(root+'/control','POST',{revision:frame.revision,action:'pin',seq:selected,minutes:Number(minutes.value)});
+        modal.close();dialog.close();playerPanel(frame);
+      }catch(err){note.textContent=err.message;}finally{busy=false;}
+    }));
+  });
+  pin.hidden=true;if(!hidden)tools.append(pin);
   focus.hidden=true;
   if(!hidden)tools.append(focus);
   let selected=null,busy=false;
@@ -163,7 +215,7 @@ async function recentPhotos(frame,hidden=false){
       await load('',null,false,dialog);
       if(!dialog.open)return;
       dialog.querySelector('.recent-grid')?.remove();
-      change.hidden=focus.hidden=true;
+      change.hidden=focus.hidden=pin.hidden=true;
       note.textContent=method==='hide'?'Hidden on this frame. Originals are unchanged.':'Photo restored to the eligible pool.';
       if(method==='hide'){
         const undo=action('Undo',()=>{if(!busy)apply('restore',result.seq);});
@@ -195,7 +247,7 @@ async function recentPhotos(frame,hidden=false){
       tile.onclick=()=>{
         const expanded=tile.getAttribute('aria-expanded')==='true';
         selected=expanded?null:row.seq;
-        change.hidden=focus.hidden=expanded;
+        change.hidden=focus.hidden=pin.hidden=expanded;
         for(const other of grid.children){
           other.hidden=!expanded&&other!==tile;
           other.setAttribute('aria-expanded',String(!expanded&&other===tile));
@@ -358,6 +410,7 @@ async function load(message='',pairId=null,created=false,keep=null){
       top.append(title,edit);
       const bottom=el('div',null,'bar foot');
       const actions=el('div',null,'actions');
+      if(frame.enabled)actions.append(action('Player',()=>playerPanel(frame),'plain'));
       if(frame.enabled)actions.append(action('History',()=>recentPhotos(frame),'plain'));
       actions.append(action('Pairing',()=>pairing(frame,session.displayOrigin),'plain'));
       bottom.append(view.note,actions);
@@ -581,6 +634,14 @@ function editor(saved,frames,state){
       },'danger'));
   }
   const prefs=frame.preferences||{};
+  const quiet=check('Quiet hours',prefs.quiet);
+  const hours=el('details'),times={};
+  hours.append(el('summary','Sleep schedule'),quiet.row,el('p','Black screen only. Uses the time zone under Photos. Equal times skip the period.'));
+  for(const [key,title] of [['weeknight','Monday–Friday from'],['weekday','Until'],['weekendNight','Saturday–Sunday from'],['weekendDay','Until']]){
+    times[key]=input('time',prefs[key]);times[key].required=Boolean(saved);hours.append(label(title,times[key]));
+  }
+  timing.append(hours);
+  const schedule=()=>saved?{quiet:quiet.field.checked,...Object.fromEntries(Object.entries(times).map(([k,f])=>[k,f.value]))}:{};
   const appearanceControls={};
   function styleValues(){
     return Object.fromEntries(Object.entries(appearanceControls).map(([k,f])=>[k,
@@ -696,7 +757,7 @@ function editor(saved,frames,state){
     if(copied){
       for(const key of ['transition','duration','backdrop','overlaySize'])options[key]=copied.display[key];
     }
-    const payload={preferences:{...(saved?styleValues():{}),...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
+    const payload={preferences:{...schedule(),...(saved?styleValues():{}),...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
       interval:copied?copied.interval:Number(interval.value),display:options,...photos.value(),revision:frame.revision};
     busy=true;save.disabled=back.disabled=true;
     status.textContent='Saving…';

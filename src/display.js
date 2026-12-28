@@ -18,7 +18,7 @@
   function two(n){return n<10?'0'+n:String(n);}
   function updateClock(){
     var o=options(config),d=new Date(),h=d.getHours(),t;
-    clock.style.display=config&&o.clock?'block':'none';
+    clock.style.display=config&&!config.sleeping&&o.clock?'block':'none';
     box.setAttribute('data-overlay-enabled',config&&(o.clock||o.date||o.people||o.location||o.caption)?'yes':'no');
     clockDate.textContent=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()]+', '+['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]+' '+d.getDate();
     t=o.clockFormat==='24h'?two(h)+':'+two(d.getMinutes()):(h%12||12)+':'+two(d.getMinutes())+(h<12?' AM':' PM');
@@ -132,14 +132,21 @@
     recent.push(url);
     if(recent.length>60)recent.shift();
   }
+  var retries=0;
   function load(direction){
     clearTimeout(timer);var generation=++seq;
-    request('/api/display/'+token+'?smart=1',function(status,c){
+    request('/api/display/'+token+'?smart=1&player=1',function(status,c){
       if(generation!==seq)return;
       if(status!==200||!c||!Array.isArray(c.images)){
-        config=null;neutral(status===404?'Frame link expired or disabled':'Source unavailable. Reconnecting.');schedule(4000);return;
+        config=null;neutral(status===404?'Frame link expired or disabled':status===0?'Network unavailable. Reconnecting.':'Source unavailable. Reconnecting.');
+        schedule(Math.min(30000,2000*Math.pow(2,Math.min(4,retries++))));return;
       }
+      retries=0;
       var oldConfig=config,old=current;config=c;
+      box.className=c.sleeping?'display quiet':'display';
+      if(c.sleeping){neutral('');schedule(4000);return;}
+      if(oldConfig&&oldConfig.pinned&&!c.pinned&&!paused)direction=1;
+      if(oldConfig&&oldConfig.story&&!c.story&&c.pinned){oldConfig=null;}
       box.setAttribute('data-overlay-size',options(c).overlaySize||'medium');updateClock();
       if(!c.images.length){neutral('No matching images');schedule(4000);return;}
       if(oldConfig&&oldConfig.revision!==c.revision){neutral('Updating frame.');old='';back=[];forward=[];recent=[];failed=[];}
@@ -186,5 +193,31 @@
     if(active&&active.querySelector('img'))active.querySelector('img').style.animationPlayState=paused?'paused':'running';
     pause.textContent=paused?'▶':'Ⅱ';pause.setAttribute('aria-label',paused?'Resume slideshow':'Pause slideshow');showControls();load(paused?0:1);};
   document.addEventListener('keydown',function(e){if(e.target&&e.target.tagName==='BUTTON')return;if(e.key==='ArrowLeft')load(-1);else if(e.key==='ArrowRight')load(1);else if(e.key===' '){e.preventDefault();pause.click();}});
-  setInterval(updateClock,1000);load(1);
+  var session=Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);
+  var ack='',pending=false;
+  function heartbeat(){
+    if(!config||pending)return;
+    var revision=config.revision,start=Date.now();
+    try{
+      var x=new XMLHttpRequest();
+      x.open('POST','/api/heartbeat/'+token,true);x.timeout=4500;
+      x.setRequestHeader('Content-Type','application/json');
+      x.onerror=x.ontimeout=function(){pending=false;};
+      x.onload=function(){
+        pending=false;
+        if(x.status!==200||!config||config.revision!==revision||config.sleeping||config.pinned)return;
+        var command;
+        try{command=JSON.parse(x.responseText).command;}catch(e){return;}
+        if(!command||command.id===ack||Date.now()-start>=command.ttl)return;
+        ack=command.id;
+        if(command.action==='next'||command.action==='previous')load(command.action==='next'?1:-1);
+        else if((command.action==='resume'&&paused)||(command.action==='pause'&&!paused))pause.click();
+      };
+      pending=true;
+      x.send(JSON.stringify({revision:revision,client:session,paused:paused,sleeping:Boolean(config.sleeping),
+        asset:current?current.split('/').pop():null,ack:ack}));
+    }catch(e){pending=false;}
+  }
+  window.addEventListener('online',function(){if(!config)load(0);});
+  setInterval(heartbeat,3500);setInterval(updateClock,1000);load(1);
 }());

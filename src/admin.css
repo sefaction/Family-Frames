@@ -136,3 +136,5 @@ button.danger:hover{background:#751f1a}
 .preview .details:empty,.preview .clock:empty{display:none}
 .focus-image{width:100%;height:auto;cursor:crosshair;display:block}
 .style-presets{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+
+.now-photo{display:block;width:100%;max-height:35vh;object-fit:contain;background:#171b1b;border-radius:12px}.now-photo[hidden]{display:none}.foot .actions{flex-wrap:wrap}
