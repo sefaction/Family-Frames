@@ -121,7 +121,26 @@ function playerPanel(frame){
   const wake=action('Wake for 30 minutes',()=>refresh('wake'));
   const resume=action('Follow schedule',()=>refresh('schedule'));
   const release=action('Release pin',()=>refresh('release'));
-  controls.append(wake,resume,release);
+  const dismiss=action('Dismiss message',()=>refresh('dismiss'));
+  const send=action('Send a note',()=>{
+    const modal=panel('Temporary message'),field=input('text'),preview=el('p','','message-preview');
+    const minutes=select([['1','1 minute'],['5','5 minutes'],['15','15 minutes'],['30','30 minutes']],'5');
+    field.maxLength=120;
+    const confirm=action('Confirm and send',async()=>{
+      if(!field.value.trim())return;
+      confirm.disabled=true;
+      try{
+        await api(base+'/control','POST',{action:'message',revision:frame.revision,text:field.value,minutes:Number(minutes.value),confirm:true});
+        modal.close();await refresh();
+      }catch(err){preview.textContent=err.message;confirm.disabled=false;}
+    },'primary');
+    confirm.hidden=true;
+    field.oninput=()=>{confirm.hidden=true;preview.textContent='';};
+    modal.append(label('Message for '+frame.name,field),label('Show for',minutes),action('Preview message',()=>{
+      preview.textContent=field.value.trim();confirm.hidden=!preview.textContent;
+    }),preview,confirm);
+  });
+  controls.append(wake,resume,release,send,dismiss);
   dialog.append(el('h3',frame.name),state,photo,note,buttons,controls,notice);
   async function refresh(action){
     if(busy||!dialog.open)return;
@@ -138,8 +157,9 @@ function playerPanel(frame){
         note.textContent=r.clients>1?'Several displays are using this link. Use a different frame for each player.':'No current photo reported.';
       }
       for(const b of buttons.children)b.disabled=r.clients!==1||r.status==='Sleeping'||r.sleeping||Boolean(r.pin)||r.command?.status==='pending';
+      dismiss.hidden=!r.message;
       release.hidden=!r.pin;resume.hidden=!r.wake;wake.hidden=!r.sleeping;
-      notice.textContent=[r.command&&r.command.action+' · '+r.command.status,
+      notice.textContent=[r.message&&'Message until '+new Date(r.message).toLocaleTimeString(),r.command&&r.command.action+' · '+r.command.status,
         r.pin&&'Pinned until '+new Date(r.pin).toLocaleTimeString(),
         r.wake&&'Awake until '+new Date(r.wake).toLocaleTimeString()].filter(Boolean).join(' · ');
     }catch(err){notice.textContent=err.message;photo.hidden=true;state.textContent='Status unavailable';last=null;}
@@ -283,7 +303,7 @@ function pairing(frame,origin,created=false){
       await load('Private link replaced.',saved.id);
     }catch(err){status.textContent=err.message;rotate.disabled=false;}
   },'danger');
-  dialog.append(el('h3',frame.name),el('p',frame.enabled?'Enter this link in the frame browser. Anyone with it can view this frame’s photos. Keep it private.':'Enable this frame before opening its private link.'),label('Private display URL',url),actions,status,rotate);
+  dialog.append(el('h3',frame.name),el('p',frame.enabled?'Enter this link in the frame browser. Anyone with it can view this frame’s photos, messages and enabled widgets. Keep it private.':'Enable this frame before opening its private link.'),label('Private display URL',url),actions,status,rotate);
 }
 
 // Always use the saved display authorization. A dashboard visit is not device activity.
@@ -293,6 +313,7 @@ function preview(frame,drafting=false){
   const empty=el('div',null,'empty');
   const next=button('Next photo','plain');
   let images=[],index=0,info={},generation=0;
+  const ribbon=el('div',null,'ribbon');
   let look=frame.display,fit=frame.fit,style=frame.preferences||{},config={},started=0,companion=null;
   function neutral(message){
     empty.replaceChildren(el('span',null,'mark'),el('strong',message));
@@ -315,6 +336,9 @@ function preview(frame,drafting=false){
     details.textContent=[look.date&&info.date,look.people&&info.people?.join(', '),look.location&&info.location,look.caption&&info.caption].filter(Boolean).join(' · ');
     const url=images[index];
     if(!url||!image.naturalWidth)return;
+    if(!drafting&&config.season)style=config.style;
+    ribbon.className='ribbon'+(style.clockCorner?.[0]==='b'&&style.infoCorner?.[0]==='b'?' top':
+      style.clockCorner?.[0]==='t'&&style.infoCorner?.[0]==='t'?' bottom':' message');
     PhotoStyle.overlay(clock,style.clockCorner||'bl',style,image);
     PhotoStyle.overlay(details,style.infoCorner||'br',style,image);
     PhotoStyle.position(image,style,fit,config.layout?.[url.split('/').pop()],frame.interval);
@@ -346,7 +370,8 @@ function preview(frame,drafting=false){
       const scale=Math.max(160/image.naturalWidth,96/image.naturalHeight);
       const w=image.naturalWidth*scale,h=image.naturalHeight*scale;
       background.getContext('2d')?.drawImage(image,(160-w)/2,(96-h)/2,w,h);
-      box.replaceChildren(background,image,clock,details);started=Date.now();
+      ribbon.textContent=(config.widgets||[]).join(' · ');
+      box.replaceChildren(background,image,clock,details,ribbon);started=Date.now();
       paint(look,fit);
       note.textContent='Saved preview · '+(index+1)+' of '+images.length+(frame.source==='immich'?' sampled':'');
       next.hidden=images.length<2;
@@ -503,6 +528,10 @@ function photoFields(frame,state,changed){
   const calendar=el('details');
   calendar.append(el('summary','Memories and birthdays'),label('Time zone (e.g. America/Chicago)',zone),memories.row,
     label('Birthday spotlight',birthday),el('p','Give a person extra turns on their birthday. Leap days use February 28 in shorter years.'));
+  const reminders=el('select');reminders.multiple=true;reminders.size=4;
+  const ahead=select([1,3,7,14,30].map(n=>[String(n),n+' days']),String(p.daysAhead||7));
+  calendar.append(label('Birthday reminders · include names',reminders),label('Look ahead',ahead),
+    el('p','Choose up to 20 names. Only people in eligible photos with a known birthday qualify. Clear selections to disable.'));
   let people=[];
   const stories=action('Photo stories',()=>storyPanel(frame,people));
   section.append(label('Library',source),search,lists,all.row,summary,retry);
@@ -561,6 +590,7 @@ function photoFields(frame,state,changed){
       const catalog=await api('/api/manage/catalog?source='+source.value);
       if(seq!==version)return;
       people=catalog.people;
+      reminders.replaceChildren(...people.map(person=>new Option(person.name,person.id,false,source.value===frame.source&&p.reminders?.includes(person.id))));
       birthday.replaceChildren(new Option('Off',''),...people.map(p=>new Option(p.name,p.id)));
       birthday.value=source.value===frame.source?p.birthday||'':'';
       stories.disabled=source.value!==frame.source;
@@ -576,6 +606,7 @@ function photoFields(frame,state,changed){
   all.field.onchange=()=>{picks[source.value].allPeople=all.field.checked;describe();};
   search.oninput=filter;
   return {section,refresh,calendar:()=>({zone:zone.value.trim(),memories:memories.field.checked,
+    reminders:Array.from(reminders.selectedOptions,o=>o.value),daysAhead:Number(ahead.value),
     birthday:birthday.value,minPeople:Number(groupCount.value),dismissed:birthday.value===p.birthday?p.dismissed||'':''}),ready:()=>ready,value:()=>({source:source.value,...picks[source.value]})};
 }
 
@@ -642,6 +673,47 @@ function editor(saved,frames,state){
   }
   timing.append(hours);
   const schedule=()=>saved?{quiet:quiet.field.checked,...Object.fromEntries(Object.entries(times).map(([k,f])=>[k,f.value]))}:{};
+  const events=el('details'),weather=check('Show local weather',prefs.weather);
+  const lat=input('number',prefs.lat??''),lon=input('number',prefs.lon??'');
+  lat.min=-90;lat.max=90;lon.min=-180;lon.max=180;lat.step=lon.step='0.1';
+  const unit=select([['fahrenheit','Fahrenheit'],['celsius','Celsius']],prefs.unit);
+  function enableWeather(){
+    for(const field of [lat,lon,unit]){field.disabled=!weather.field.checked;field.required=weather.field.checked;}
+  }
+  weather.field.onchange=enableWeather;enableWeather();
+  const attribution=el('a','Weather by Open-Meteo');attribution.href='https://open-meteo.com/';
+  attribution.target='_blank';attribution.rel='noopener noreferrer';
+  events.append(el('summary','Weather'),weather.row,el('p','Enabling sends these approximate coordinates to Open-Meteo from the server. Round to one decimal.'),
+    label('Latitude',lat),label('Longitude',lon),label('Temperature',unit),attribution);
+  const season=el('details'),theme=select([['none','No seasonal theme'],['winter','Winter'],['autumn','Autumn'],['spring','Spring']],prefs.theme);
+  const start=input('date',prefs.start),end=input('date',prefs.end),annual=check('Repeat every year',prefs.annual);
+  const photosOnly=check('Show a chronological collection',prefs.collection);
+  const first=input('date',prefs.first),last=input('date',prefs.last);
+  const windowDates=()=>({start:start.value,end:end.value,first:first.value,last:last.value});
+  const previewEvent=action('Preview event',async()=>{
+    const modal=panel('Event preview'),images=el('div',null,'story-grid');
+    const example=el('div','Sample photo · '+theme.selectedOptions[0].textContent,'event-example '+theme.value);
+    const message=el('p','Uses the current saved photo sources.');
+    modal.append(example,message,images);
+    if(!photosOnly.field.checked)return;
+    try{
+      const data=await api('/api/manage/frames/'+frame.id+'/story','POST',{
+        action:'preview',mode:'collection',revision:frame.revision,...windowDates()
+      });
+      message.textContent=data.ids.length?data.ids.length+' photos in capture order.':'No matching photos. Normal rotation will continue.';
+      for(const id of data.ids){
+        const img=el('img');img.loading='lazy';img.alt='Event preview';
+        img.src='/media/'+frame.displayPath.split('/').pop()+'/'+id;images.append(img);
+      }
+    }catch(err){message.textContent=err.message;}
+  });
+  season.append(el('summary','Seasonal themes and collections'),label('Theme',theme),label('Show from',start),label('Through',end),
+    annual.row,photosOnly.row,label('Photos taken from',first),label('Photos taken through',last),previewEvent,
+    action('End event',()=>{theme.value='none';photosOnly.field.checked=false;dirty=true;season.dispatchEvent(new Event('change'));},'plain'),
+    el('p','Set one event per frame. Pins and one-time stories take priority. Apply to save or end the event.'));
+  if(saved)look.append(events,season);
+  const extras=()=>saved?{...windowDates(),theme:theme.value,annual:annual.field.checked,collection:photosOnly.field.checked,
+    weather:weather.field.checked,unit:unit.value,lat:weather.field.checked?lat.valueAsNumber:null,lon:weather.field.checked?lon.valueAsNumber:null}:{};
   const appearanceControls={};
   function styleValues(){
     return Object.fromEntries(Object.entries(appearanceControls).map(([k,f])=>[k,
@@ -757,7 +829,7 @@ function editor(saved,frames,state){
     if(copied){
       for(const key of ['transition','duration','backdrop','overlaySize'])options[key]=copied.display[key];
     }
-    const payload={preferences:{...schedule(),...(saved?styleValues():{}),...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
+    const payload={preferences:{...extras(),...schedule(),...(saved?styleValues():{}),...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
       interval:copied?copied.interval:Number(interval.value),display:options,...photos.value(),revision:frame.revision};
     busy=true;save.disabled=back.disabled=true;
     status.textContent='Saving…';

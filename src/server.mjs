@@ -1,3 +1,4 @@
+import {themes,during,collection,reminder,weatherClient} from './events.mjs';
 import {monitor} from './fleet.mjs';
 import {style,framing} from './style.mjs';
 import {localDay,allowed,plan,celebrate} from './stories.mjs';
@@ -83,12 +84,19 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
   async function checkSources(f){
     const p=store.provider(), cat=await sourceCatalog(f.source);
     if(f.source==='immich'&&store.provider()?.revision!==p?.revision)throw Error('Connection changed; reload sources');
+    if(!f.preferences.reminders.every(id=>cat.people.some(p=>p.id===id)))throw Error('Invalid frame reminder selection');
     if(f.preferences.birthday&&!cat.people.some(p=>p.id===f.preferences.birthday))throw Error('Invalid frame birthday selection');
     if(!f.albums.every(id=>cat.albums.some(a=>a.id===id))||!f.people.every(id=>cat.people.some(a=>a.id===id)))throw Error('A selected source is unavailable; refresh the catalog');
   }
   function assertCurrent(frame,providerRevision){
     const current=store.byToken(frame.token);
     return current&&current.revision===frame.revision&&(!providerRevision||store.provider()?.revision===providerRevision);
+  }
+  const weather=weatherClient(),notes=new Map();
+  function noteFor(frame){
+    const note=notes.get(frame.id);
+    if(!note||note.revision!==frame.revision||note.expires<=Date.now()){notes.delete(frame.id);return null;}
+    return note;
   }
   const stories=store.selection.stories,temporary=store.selection.temporary,fleet=monitor();
   const sample=id=>({...demoDetails(id),localDateTime:({forest:'2025-05-18',ocean:'2023-03-12',sunset:'2026-06-10'})[id]||'2024-05-18',
@@ -119,7 +127,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     }
     const details=new Map(),client=providerClient(p);
     const o=frame.preferences;
-    const rich=Boolean(o.smartFit||o.portraits||forStory||o.balance||o.spaceBursts||o.minPeople||o.memories||o.birthday||stories.get(frame).length);
+    const rich=Boolean(o.reminders.length||o.collection||o.smartFit||o.portraits||forStory||o.balance||o.spaceBursts||o.minPeople||o.memories||o.birthday||stories.get(frame).length);
     const ids=(await client.select(frame.albums,frame.people,frame.allPeople,null,details,rich))
       .filter(id=>!hidden.has(id)&&allowed(details.get(id),o));
     // Continue a short sequence across random sample rotation, but only on
@@ -287,7 +295,15 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           if(req.method==='POST'){
             if(req.headers.origin!==managementOrigin(req))return json(res,403,{error:'Admin origin required'});
             if(b?.revision!==frame.revision)return json(res,409,{error:'Refresh the frame first.'});
-            if(b.action==='wake')temporary.set(id,'wake','awake',b.minutes);
+            if(b.action==='message'){
+              if(typeof b.text!=='string'||b.text.length>120||!b.text.trim()||b.confirm!==true)
+                return json(res,400,{error:'Confirm a message of 1–120 characters.'});
+              if(![1,5,15,30].includes(b.minutes))return json(res,400,{error:'Invalid duration'});
+              const note={value:b.text.trim(),expires:Date.now()+b.minutes*60000,revision:frame.revision};
+              notes.set(id,note);
+              setTimeout(()=>{if(notes.get(id)===note)notes.delete(id);},b.minutes*60000).unref();
+            }else if(b.action==='dismiss')notes.delete(id);
+            else if(b.action==='wake')temporary.set(id,'wake','awake',b.minutes);
             else if(b.action==='schedule')temporary.clear(id,'wake');
             else if(b.action==='release')temporary.clear(id,'pin');
             else if(b.action==='pin'){
@@ -302,7 +318,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           const row=store.playback.recent(id).find(r=>r.asset===state.asset);
           delete state.asset;
           return json(res,200,{...state,current:row?{seq:row.seq,shownAt:row.shown_at}:null,
-            sleeping:temporary.sleeping(frame),wake:temporary.get(id,'wake')?.expires,pin:temporary.get(id,'pin')?.expires});
+            message:noteFor(frame)?.expires,sleeping:temporary.sleeping(frame),wake:temporary.get(id,'wake')?.expires,pin:temporary.get(id,'pin')?.expires});
         }
         const focus=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/focus$/);
         if(focus&&req.method==='POST'){
@@ -327,7 +343,8 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           }
           const data=await getAssets(frame,true);
           if(!admin(req)||!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Refresh the frame first.'});
-          const ids=plan(data.ids,data.details,b,today,store.playback.trail(frame.id));
+          const ids=b.mode==='collection'?collection(data.ids,data.details,b):
+            plan(data.ids,data.details,b,today,store.playback.trail(frame.id));
           if(b.action==='start'){
             if(!['then','growing','same'].includes(b.mode)||!ids.length||JSON.stringify(ids)!==JSON.stringify(b.ids))
               return json(res,409,{error:'Selection changed. Preview again before starting.'});
@@ -355,7 +372,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
             if(!admin(req)||req.headers.origin!==managementOrigin(req))return json(res,403,{error:'Admin origin required'});
             if(body?.name!==old.name||body.revision!==old.revision||!store.remove(old.id,old.revision))
               return json(res,409,{error:'Frame changed. Reload before deleting.'});
-            cache.delete(old.id);fleet.forget(old.id);return json(res,200,{ok:true});
+            cache.delete(old.id);notes.delete(old.id);fleet.forget(old.id);return json(res,200,{ok:true});
           }
           if(req.method==='PUT'&&!m[2]){
             const b=await readJson(req);if(b.revision!==old.revision)return json(res,409,{error:'Frame changed; refresh before saving'});
@@ -391,7 +408,14 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           let ids=smart?mix(store.playback.order(frame.id,data.ids),data.details,store.playback.trail(frame.id),
             frame.preferences,data.fresh,store.selection.turn(frame.id)):data.ids;
           const opts=frame.preferences;
-          if(smart)ids=celebrate(ids,data.details,opts,store.selection.turn(frame.id),localDay(opts.zone));
+          const temperature=smart?await weather(opts):'';
+          if(!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Frame changed'});
+          if(player&&temporary.sleeping(frame))return json(res,200,{sleeping:true,revision:frame.revision,images:[]});
+          const today=localDay(opts.zone),event=smart&&during(opts,today);
+          const seasonal=event?themes[opts.theme]:null;
+          const note=smart?noteFor(frame):null;
+          const widgets=smart?[temperature,reminder(data.ids,data.details,opts,today)].filter(Boolean):[];
+          if(smart)ids=celebrate(ids,data.details,opts,store.selection.turn(frame.id),today);
           let story=false,pinned=false;
           const pin=temporary.get(frame.id,'pin');
           if(smart&&pin){
@@ -403,7 +427,17 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
             if(first&&ids.includes(first)){ids=[first];story=true;}
             else if(first)stories.clear(frame.id);
           }
-          return json(res,200,{...(pinned?{pinned:true}:{}),...(smart?{style:style(opts),...framing(store.selection,draft&&admin(req)?{...frame,preferences:{...opts,smartFit:true,portraits:true}}:frame,data,ids)}:{}),...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
+          let chronological=false;
+          if(event&&opts.collection&&!story&&!pinned){
+            const sorted=collection(ids,data.details,opts);
+            if(sorted.length){
+              const i=sorted.indexOf(store.playback.trail(frame.id)[0])+1;
+              ids=sorted.slice(i).concat(sorted.slice(0,i));chronological=true;
+            }
+          }
+          return json(res,200,{...(widgets.length?{widgets}:{}),...(note?{message:note.value,ttl:note.expires-Date.now()}:{}),
+            ...(seasonal?{season:opts.theme}:{}),...(chronological?{chronological:true}:{}),
+            ...(pinned?{pinned:true}:{}),...(smart?{style:{...style(opts),...seasonal},...framing(store.selection,draft&&admin(req)?{...frame,preferences:{...opts,smartFit:true,portraits:true}}:frame,data,ids)}:{}),...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
         }catch{return json(res,503,{error:'Selected photo source is unavailable'});}
       }
       const meta=path.match(/^\/api\/photo-info\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);

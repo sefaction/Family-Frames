@@ -33,10 +33,11 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
     const feed=()=>admin.request.get(url+'/api'+frame.displayPath+'?smart=1').then(r=>r.json());
     assert.equal((await feed()).images.length,2);
     await click('Close');
+    const oldImage=await current();
     await admin.getByLabel('Minimum visible people per photo').selectOption('3');
     await click('Apply to frame');await admin.getByText('Changes saved.').waitFor();
     assert.equal((await feed()).images.length,0);
-    assert.equal((await admin.request.get(url+await current())).status(),404);
+    assert.equal((await admin.request.get(url+oldImage)).status(),404);
     await click('Edit Demo alpha');
     await admin.getByLabel('Minimum visible people per photo').selectOption('0');
     await click('Apply to frame');await admin.getByText('Changes saved.').waitFor();
@@ -79,6 +80,13 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
     await click('Pause');
     await player.getByRole('button',{name:'Resume slideshow'}).waitFor();
     await admin.getByText(/pause.*received/).waitFor({timeout:16000});
+    await click('Send a note');
+    await admin.getByLabel('Message for Demo alpha').fill('<b>Plain text</b>');
+    await click('Preview message');await click('Confirm and send');
+    await player.getByText('<b>Plain text</b>').waitFor();
+    assert.equal(await player.locator('.ribbon b').count(),0);
+    await click('Dismiss message');
+    await player.getByText('<b>Plain text</b>').waitFor({state:'hidden'});
     await click('Resume');
     await player.getByRole('button',{name:'Pause slideshow'}).waitFor();
     await click('Close');

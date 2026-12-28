@@ -77,7 +77,7 @@ export function openStore(dataDir){
     setProvider(origin,key,version){db.exec('BEGIN IMMEDIATE');try{
       db.prepare('INSERT INTO provider VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin,key_cipher=excluded.key_cipher,version=excluded.version,revision=excluded.revision').run(origin,key,version,randomUUID());
       for(const frame of list())if(frame.source==='immich')
-        selection.save(frame.id,{...frame.preferences,birthday:'',dismissed:''});
+        selection.save(frame.id,{...frame.preferences,birthday:'',dismissed:'',reminders:[]});
       db.prepare("UPDATE frames SET albums='[]',people='[]',revision=revision+1 WHERE source='immich'").run();
       db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}}
