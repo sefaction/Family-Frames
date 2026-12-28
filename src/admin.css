@@ -125,3 +125,8 @@ button.danger:hover{background:#751f1a}
 .recent-photo[aria-expanded=true] img{object-fit:contain;aspect-ratio:auto;max-height:53vh}
 .foot{flex-wrap:wrap;gap:0}
 .foot .actions{margin-left:auto;gap:0}
+
+.controls details{padding-block:12px}
+.controls summary{cursor:pointer;font-weight:650;margin-bottom:12px}
+.story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px}
+.story-grid img{width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:8px;background:#151719}

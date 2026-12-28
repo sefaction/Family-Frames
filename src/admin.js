@@ -266,7 +266,7 @@ function preview(frame){
   else if(!frame.people.length&&!frame.albums.length)neutral('No matching photos');
   else{
     box.append(el('span','Loading preview…'));
-    api('/api'+frame.displayPath+(Object.values(frame.preferences||{}).some(Boolean)?'?smart=1':'')).then(data=>{
+    api('/api'+frame.displayPath+(Object.entries(frame.preferences||{}).some(([key,value])=>key!=='zone'&&value)?'?smart=1':'')).then(data=>{
       images=data.images;
       if(images.length)show();else neutral('No matching photos');
     }).catch(()=>neutral('Source unavailable'));
@@ -336,6 +336,58 @@ function check(text,checked){
   return {field,row};
 }
 
+function storyPanel(frame,people){
+  const dialog=panel('Photo stories'),results=el('div',null,'story-grid');
+  const mode=select([['growing','Growing up'],['same','Same age'],['then','Then and now'],['day','On this day'],['birthday','Birthday today']],'growing');
+  const options=people.map(p=>[p.id,p.name]);
+  const who=select(options,frame.preferences.birthday||options[0]?.[0]);
+  const other=select(options,options[1]?.[0]);
+  const from=input('number',12),to=input('number',24);
+  for(const field of [from,to]){field.min=0;field.max=1560;}
+  const subjects=label('Person',who),compare=el('div');
+  compare.append(label('Compare with',other),label('From age (months)',from),label('Through age (months)',to));
+  const note=el('p','', 'status');
+  note.setAttribute('role','status');
+  let ids=[],version=0;
+  const run=async action=>{
+    const request=++version;
+    note.textContent='Checking saved photos…';
+    const startable=['then','same','growing'].includes(mode.value);
+    try{
+      const data=await api('/api/manage/frames/'+frame.id+'/story','POST',{
+        action,mode:mode.value,revision:frame.revision,person:who.value,second:other.value,
+        from:from.valueAsNumber,to:to.valueAsNumber,ids
+      });
+      if(!dialog.open||version!==request)return;
+      if(action==='dismiss'){dialog.close();await load('Birthday mode dismissed for today.');return;}
+      if(action==='cancel'||action==='start'){
+        note.textContent=action==='start'?'Playing once, then returning to normal rotation.':'Story stopped. Normal rotation will resume.';
+        start.hidden=true;return;
+      }
+      ids=data.ids;results.replaceChildren();
+      note.textContent=ids.length?ids.length+' matching photos.':'No suitable photos in the saved sample.';
+      for(const id of ids){
+        const image=el('img');
+        image.alt='Story preview';image.src='/media/'+frame.displayPath.split('/').pop()+'/'+id;
+        image.onerror=()=>{if(version===request){start.hidden=true;note.textContent='A photo is unavailable. Preview again.';}};
+        results.append(image);
+      }
+      start.hidden=!startable||!ids.length;
+    }catch(err){if(version===request){start.hidden=true;note.textContent=err.message;}}
+  };
+  const start=action('Play once',()=>run('start'),'primary');
+  const controls=el('div',null,'actions');
+  controls.append(action('Preview story',()=>run('preview')),start,action('Stop story',()=>run('cancel'),'plain'));
+  if(frame.preferences.birthday)controls.append(action('Dismiss birthday today',()=>run('dismiss'),'plain'));
+  function reset(){
+    version++;ids=[];results.replaceChildren();start.hidden=true;note.textContent='';
+    compare.hidden=mode.value!=='same';subjects.hidden=mode.value==='day';
+    start.textContent=mode.value==='then'?'Pin pair for one pass':'Play once';
+  }
+  dialog.append(el('p','Uses the saved frame selection. Both photos play in sequence. Name and age labels follow Look settings.'),label('Story',mode),subjects,compare,controls,note,results);
+  dialog.addEventListener('input',reset);reset();
+}
+
 function photoFields(frame,state,changed){
   const section=el('section'),source=select([['demo','Sample library'],['immich','Immich']],frame.source);
   source.options[1].disabled=!state.connected;
@@ -344,7 +396,22 @@ function photoFields(frame,state,changed){
   search.setAttribute('aria-label',search.placeholder);
   const all=check('Require all selected people',frame.allPeople);
   const retry=action('Retry',()=>refresh());
+  const p=frame.preferences||{},birthday=select([['','Off']],'');
+  const groupCount=select(Array.from({length:13},(_,i)=>[String(i),i?String(i):'Any photo']),String(p.minPeople||0));
+  const memories=check('On this day',p.memories);
+  const zone=input('text',p.zone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  zone.maxLength=80;zone.required=true;
+  const calendar=el('details');
+  calendar.append(el('summary','Memories and birthdays'),label('Time zone (e.g. America/Chicago)',zone),memories.row,
+    label('Birthday spotlight',birthday),el('p','Give a person extra turns on their birthday. Leap days use February 28 in shorter years.'));
+  let people=[];
+  const stories=action('Photo stories',()=>storyPanel(frame,people));
   section.append(label('Library',source),search,lists,all.row,summary,retry);
+  if(frame.id){
+    section.append(label('Minimum visible people per photo',groupCount),
+      el('p','Only photos with enough distinct people qualify. Missing face information can leave this frame empty.'),calendar);
+    if(frame.enabled)section.append(stories);
+  }
   let version=0,ready=false;
   const picks={demo:{albums:[],people:[],allPeople:false},immich:{albums:[],people:[],allPeople:false}};
   picks[frame.source]={albums:frame.albums.slice(),people:frame.people.slice(),allPeople:frame.allPeople};
@@ -386,7 +453,7 @@ function photoFields(frame,state,changed){
   }
   async function refresh(){
     const seq=++version;
-    ready=false;retry.hidden=true;
+    ready=false;retry.hidden=true;stories.disabled=true;
     search.value='';search.disabled=true;
     all.field.checked=picks[source.value].allPeople;
     lists.replaceChildren(el('p','Loading sources…'));
@@ -394,6 +461,10 @@ function photoFields(frame,state,changed){
     try{
       const catalog=await api('/api/manage/catalog?source='+source.value);
       if(seq!==version)return;
+      people=catalog.people;
+      birthday.replaceChildren(new Option('Off',''),...people.map(p=>new Option(p.name,p.id)));
+      birthday.value=source.value===frame.source?p.birthday||'':'';
+      stories.disabled=source.value!==frame.source;
       lists.replaceChildren(group('albums','Albums',catalog.albums),group('people','People',catalog.people));
       search.disabled=false;ready=true;filter();
     }catch(err){
@@ -405,7 +476,8 @@ function photoFields(frame,state,changed){
   source.onchange=refresh;
   all.field.onchange=()=>{picks[source.value].allPeople=all.field.checked;describe();};
   search.oninput=filter;
-  return {section,refresh,ready:()=>ready,value:()=>({source:source.value,...picks[source.value]})};
+  return {section,refresh,calendar:()=>({zone:zone.value.trim(),memories:memories.field.checked,
+    birthday:birthday.value,minPeople:Number(groupCount.value),dismissed:birthday.value===p.birthday?p.dismissed||'':''}),ready:()=>ready,value:()=>({source:source.value,...picks[source.value]})};
 }
 
 function editor(saved,frames,state){
@@ -539,7 +611,7 @@ function editor(saved,frames,state){
     if(copied){
       for(const key of ['transition','duration','backdrop','overlaySize'])options[key]=copied.display[key];
     }
-    const payload={preferences:{balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
+    const payload={preferences:{...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
       interval:copied?copied.interval:Number(interval.value),display:options,...photos.value(),revision:frame.revision};
     busy=true;save.disabled=back.disabled=true;
     status.textContent='Saving…';

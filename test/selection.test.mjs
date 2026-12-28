@@ -35,7 +35,7 @@ test('newly matched photos, including old captures, survive restart and expire',
     store.selection.observe('alpha',['c'],now);
     store.close();store=openStore(dir);
     assert.deepEqual([...store.selection.observe('alpha',['b','a','c'],now+20)],['c']);
-    assert.equal(store.selection.observe('alpha',['b','a'],now+86400001).size,0);
+    assert.equal(store.selection.observe('alpha',['b','a','c'],now+86400001).size,0);
     store.playback.shown('alpha','a');
     assert.equal(store.selection.turn('alpha'),1);
     assert.equal(store.selection.turn('beta'),0);
