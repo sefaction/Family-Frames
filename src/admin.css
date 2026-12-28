@@ -130,3 +130,9 @@ button.danger:hover{background:#751f1a}
 .controls summary{cursor:pointer;font-weight:650;margin-bottom:12px}
 .story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px}
 .story-grid img{width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:8px;background:#151719}
+
+@keyframes slow-pan{from{transform:scale(1.01)}to{transform:scale(1.055) translate(-0.7%,0.4%)}}
+@media(prefers-reduced-motion:reduce){.frame-picture,.preview img{animation:none!important}}
+.preview .details:empty,.preview .clock:empty{display:none}
+.focus-image{width:100%;height:auto;cursor:crosshair;display:block}
+.style-presets{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}

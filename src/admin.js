@@ -125,6 +125,33 @@ async function recentPhotos(frame,hidden=false){
     if(busy||!selected)return;
     await apply(hidden?'restore':'hide',selected);
   });
+  const focus=action('Set focus',()=>{
+    if(!selected||busy)return;
+    const modal=panel('Photo focus'),image=el('img',null,'focus-image'),message=el('p','Tap the subject, then save. Turn on Smart fit in Look to use this point.');
+    image.src=base+'/'+selected;image.alt='Photo to focus';
+    let point=[50,50];
+    const x=input('range','50'),y=input('range','50');
+    function update(){
+      point=[Number(x.value),Number(y.value)];
+      message.textContent='Focus at '+point.join('%, ')+'%. Enable Smart fit in Look.';
+    }
+    image.onclick=e=>{
+      const rect=image.getBoundingClientRect();
+      x.value=Math.round(100*(e.clientX-rect.left)/rect.width);
+      y.value=Math.round(100*(e.clientY-rect.top)/rect.height);update();
+    };
+    x.oninput=y.oninput=update;
+    async function set(point){
+      if(busy)return;busy=true;
+      try{
+        await api(root+'/focus','POST',{seq:selected,revision:frame.revision,point});
+        await load('Focus updated. Enable Smart fit in Look.');
+      }catch(err){message.textContent=err.message;}finally{busy=false;}
+    }
+    modal.append(image,message,label('Across',x),label('Down',y),action('Save focus',()=>set(point)),action('Reset',()=>set(null),'plain'));
+  },'plain');
+  focus.hidden=true;
+  if(!hidden)tools.append(focus);
   let selected=null,busy=false;
   change.hidden=true;
   tools.append(switchList,change);dialog.append(tools);
@@ -136,7 +163,7 @@ async function recentPhotos(frame,hidden=false){
       await load('',null,false,dialog);
       if(!dialog.open)return;
       dialog.querySelector('.recent-grid')?.remove();
-      change.hidden=true;
+      change.hidden=focus.hidden=true;
       note.textContent=method==='hide'?'Hidden on this frame. Originals are unchanged.':'Photo restored to the eligible pool.';
       if(method==='hide'){
         const undo=action('Undo',()=>{if(!busy)apply('restore',result.seq);});
@@ -168,7 +195,7 @@ async function recentPhotos(frame,hidden=false){
       tile.onclick=()=>{
         const expanded=tile.getAttribute('aria-expanded')==='true';
         selected=expanded?null:row.seq;
-        change.hidden=expanded;
+        change.hidden=focus.hidden=expanded;
         for(const other of grid.children){
           other.hidden=!expanded&&other!==tile;
           other.setAttribute('aria-expanded',String(!expanded&&other===tile));
@@ -208,20 +235,21 @@ function pairing(frame,origin,created=false){
 }
 
 // Always use the saved display authorization. A dashboard visit is not device activity.
-function preview(frame){
+function preview(frame,drafting=false){
   const box=el('div',null,'preview'),note=el('span','Saved preview','note');
   const image=el('img'),clock=el('span',null,'clock'),details=el('span',null,'details');
   const empty=el('div',null,'empty');
   const next=button('Next photo','plain');
   let images=[],index=0,info={},generation=0;
-  let look=frame.display,fit=frame.fit;
+  let look=frame.display,fit=frame.fit,style=frame.preferences||{},config={},started=0,companion=null;
   function neutral(message){
     empty.replaceChildren(el('span',null,'mark'),el('strong',message));
     box.replaceChildren(empty);
     note.textContent=message==='No matching photos'?'0 photos':'Preview unavailable';
     next.hidden=true;
   }
-  function paint(display,size){
+  function paint(display,size,draft){
+    if(draft)style=draft;
     look=display;fit=size;
     image.style.objectFit=fit;
     box.dataset.backdrop=fit==='contain'?look.backdrop:'solid';
@@ -233,10 +261,28 @@ function preview(frame){
         now.toLocaleTimeString([],{hour:'numeric',minute:'2-digit',hour12:look.clockFormat!=='24h'}));
     }
     details.textContent=[look.date&&info.date,look.people&&info.people?.join(', '),look.location&&info.location,look.caption&&info.caption].filter(Boolean).join(' · ');
-    box.classList.toggle('shade',Boolean(clock.textContent||details.textContent));
+    const url=images[index];
+    if(!url||!image.naturalWidth)return;
+    PhotoStyle.overlay(clock,style.clockCorner||'bl',style,image);
+    PhotoStyle.overlay(details,style.infoCorner||'br',style,image);
+    PhotoStyle.position(image,style,fit,config.layout?.[url.split('/').pop()],frame.interval);
+    PhotoStyle.fade(details,style.fadeAfter,started,false);
+    const second=PhotoStyle.pair({...config,style},url,box);
+    if(companion&&companion.getAttribute('src')!==second){
+      companion.remove();companion=null;image.style.width='';image.style.left='';
+    }
+    if(second&&!companion&&image.naturalHeight>image.naturalWidth){
+      const b=el('img');companion=b;b.alt='';
+      b.onload=()=>{
+        if(companion!==b||b.naturalWidth>=b.naturalHeight)return;
+        PhotoStyle.split(image,b);box.append(b);
+      };
+      b.src=second;
+    }else if(companion?.isConnected)PhotoStyle.split(image,companion);
   }
   function show(){
     const id=++generation,url=images[index];
+    companion=null;image.style.width='';image.style.left='';
     info={};
     next.hidden=true;
     box.replaceChildren(el('span','Loading photo…'));
@@ -248,7 +294,7 @@ function preview(frame){
       const scale=Math.max(160/image.naturalWidth,96/image.naturalHeight);
       const w=image.naturalWidth*scale,h=image.naturalHeight*scale;
       background.getContext('2d')?.drawImage(image,(160-w)/2,(96-h)/2,w,h);
-      box.replaceChildren(background,image,clock,details);
+      box.replaceChildren(background,image,clock,details);started=Date.now();
       paint(look,fit);
       note.textContent='Saved preview · '+(index+1)+' of '+images.length+(frame.source==='immich'?' sampled':'');
       next.hidden=images.length<2;
@@ -266,8 +312,8 @@ function preview(frame){
   else if(!frame.people.length&&!frame.albums.length)neutral('No matching photos');
   else{
     box.append(el('span','Loading preview…'));
-    api('/api'+frame.displayPath+(Object.entries(frame.preferences||{}).some(([key,value])=>key!=='zone'&&value)?'?smart=1':'')).then(data=>{
-      images=data.images;
+    api('/api'+frame.displayPath+'?smart=1'+(drafting?'&layout=1':'')).then(data=>{
+      config=data;images=data.images;
       if(images.length)show();else neutral('No matching photos');
     }).catch(()=>neutral('Source unavailable'));
   }
@@ -535,6 +581,45 @@ function editor(saved,frames,state){
       },'danger'));
   }
   const prefs=frame.preferences||{};
+  const appearanceControls={};
+  function styleValues(){
+    return Object.fromEntries(Object.entries(appearanceControls).map(([k,f])=>[k,
+      f.type==='checkbox'?f.checked:k==='fadeAfter'?Number(f.value):f.value]));
+  }
+  function styling(key,text,choices){
+    const field=select(choices,String(prefs[key]));
+    appearanceControls[key]=field;
+    look.append(label(text,field));
+  }
+  const presets=el('div',null,'style-presets');
+  function preset(title,options){
+    presets.append(action(title,()=>{
+      const values=title==='Restore saved'?{...prefs,...frame.display}:options;
+      for(const [key,field] of Object.entries({...appearanceControls,...fields})){
+        if(!Object.hasOwn(values,key))continue;
+        if(field.type==='checkbox')field.checked=Boolean(values[key]);
+        else field.value=String(values[key]);
+      }
+      dirty=true;form.dispatchEvent(new Event('change'));
+    },'plain'));
+  }
+  preset('Gallery',{font:'system',ink:'auto',clock:false,fadeAfter:5,clockCorner:'bl',infoCorner:'br',overlaySize:'small',motion:false});
+  preset('Story',{font:'serif',ink:'cream',clock:false,fadeAfter:0,clockCorner:'tl',infoCorner:'bl',overlaySize:'medium',motion:true});
+  preset('Clock',{font:'mono',ink:'white',clock:true,fadeAfter:3,clockCorner:'tl',infoCorner:'br',overlaySize:'large',motion:false});
+  preset('Restore saved',{});
+  look.prepend(presets);
+  for(const [key,title] of [['smartFit','Smart fit · use focus or show the full photo'],['portraits','Pair portraits on wide screens'],['motion','Gentle zoom and pan']]){
+    const {row,field}=check(title,prefs[key]);appearanceControls[key]=field;look.append(row);
+  }
+  styling('font','Typeface',[['system','Clean'],['serif','Serif'],['mono','Monospace']]);
+  styling('ink','Text color',[['auto','Automatic contrast'],['white','White'],['cream','Warm white'],['black','Black']]);
+  const corners=[['tl','Top left'],['tr','Top right'],['bl','Bottom left'],['br','Bottom right']];
+  styling('clockCorner','Clock position',corners);
+  styling('infoCorner','Details position',corners);
+  styling('fadeAfter','Hide details after',[[0,'Keep visible'],[3,'3 seconds'],[5,'5 seconds'],[10,'10 seconds'],[20,'20 seconds']]);
+  const {clockCorner,infoCorner}=appearanceControls;
+  for(const [field,other] of [[clockCorner,infoCorner],[infoCorner,clockCorner]])
+    field.onchange=()=>{if(field.value===other.value)other.value=field.value[0]+(field.value[1]==='l'?'r':'l');};
   const balance=check('Balance people and years',prefs.balance);
   const burst=check('Space out similar shots',prefs.spaceBursts);
   const fresh=select([['0','Normal rotation'],['3','Every third photo'],['5','Every fifth photo'],['10','Every tenth photo']],String(prefs.newEvery||0));
@@ -547,7 +632,7 @@ function editor(saved,frames,state){
   }
   const tabs=el('div',null,'tabs'),content=el('div',null,'controls');
   let busy=false,dirty=false,active=0;
-  const view=saved?preview(frame):null;
+  const view=saved?preview(frame,true):null;
   const photos=photoFields(frame,state,()=>{save.disabled=busy||!photos.ready();});
   const pages=saved?[['Photos',photos.section],['Look',look],['Timing',timing],['Device',device]]
     :[['1 · Name',device],['2 · Photos',photos.section]];
@@ -580,7 +665,7 @@ function editor(saved,frames,state){
       fields.backdrop.disabled=fit.value==='cover';
       fields.clockFormat.disabled=!fields.clock.checked;
       fields.duration.disabled=fields.transition.value==='cut';
-      view.paint(display(),fit.value);
+      view.paint(display(),fit.value,styleValues());
     };
     form.addEventListener('change',update);
     update();
@@ -611,7 +696,7 @@ function editor(saved,frames,state){
     if(copied){
       for(const key of ['transition','duration','backdrop','overlaySize'])options[key]=copied.display[key];
     }
-    const payload={preferences:{...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
+    const payload={preferences:{...(saved?styleValues():{}),...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
       interval:copied?copied.interval:Number(interval.value),display:options,...photos.value(),revision:frame.revision};
     busy=true;save.disabled=back.disabled=true;
     status.textContent='Saving…';

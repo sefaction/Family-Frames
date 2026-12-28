@@ -64,7 +64,7 @@ const assert=require('node:assert/strict');
     assert.equal(edited.status(),200);
     await player.route('**/display.js',async route=>{
       const response=await route.fetch();
-      const body=(await response.text()).replace("if(!('objectFit' in img.style))","if(true)");
+      const body=(await response.text()).replace("if(!supportsFit)","if(true)");
       await route.fulfill({response,body});
     });
     await player.route('**/media/**',route=>

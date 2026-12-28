@@ -36,3 +36,8 @@ html,body{margin:0;min-height:100%;background:#101922;color:#e9f2f3;font-family:
 .password-panel{max-width:480px;margin:0 0 24px auto}
 .password-panel button{margin:4px 8px 0 0}
 .password-panel .muted{font-size:14px;line-height:1.5}
+
+@keyframes slow-pan{from{transform:scale(1.01)}to{transform:scale(1.055) translate(-0.7%,0.4%)}}
+@media(prefers-reduced-motion:reduce){.frame-picture,.preview img{animation:none!important}}
+.display[data-overlay-enabled="yes"]:after{display:none}
+.display-clock strong{font-size:2em;font-size:min(2em,5.1vw)}

@@ -40,6 +40,38 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
     await click('Edit Demo alpha');
     await admin.getByLabel('Minimum visible people per photo').selectOption('0');
     await click('Apply to frame');await admin.getByText('Changes saved.').waitFor();
+    await click('Edit Demo alpha');await click('Look');
+    await admin.getByLabel('Caption').check();
+    await click('Story');
+    assert.equal(await admin.getByLabel('Caption').isChecked(),true);
+    assert.equal(await admin.getByLabel('People',{exact:true}).isChecked(),false);
+    await click('Restore saved');
+    assert.equal(await admin.getByLabel('Caption').isChecked(),false);
+    await click('Clock');
+    await admin.getByLabel('Caption').check();
+    await admin.getByLabel('Pair portraits').check();
+    await admin.getByLabel('Hide details after').selectOption('3');
+    await click('Apply to frame');await admin.getByText('Changes saved.').waitFor();
+    const preview=admin.locator('article').filter({hasText:'Demo alpha'}).locator('.clock');
+    await preview.waitFor();
+    assert.equal(await preview.evaluate(n=>n.style.fontFamily),'monospace');
+    await player.goto('about:blank');
+    await player.route('**/api/display/**',async route=>{
+      const response=await route.fetch(),data=await response.json();
+      for(const url of data.images)data.layout[url.split('/').pop()]={portrait:true};
+      await route.fulfill({response,json:data});
+    });
+    await player.route('**/media/**',route=>route.fulfill({contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="180" height="360"><rect width="180" height="360" fill="white"/></svg>'}));
+    await Promise.all([shown(),player.goto(url+frame.displayPath)]);
+    await player.locator('.photo-layer.visible img').nth(1).waitFor();
+    assert.equal(await player.locator('#clock').evaluate(n=>n.style.fontFamily),'monospace');
+    await player.waitForFunction(()=>document.getElementById('photoInfo').style.opacity==='0');
+    await player.locator('#pause').click();
+    assert.equal(await player.locator('#photoInfo').evaluate(n=>n.style.opacity),'1');
+    await player.emulateMedia({reducedMotion:'reduce'});
+    await Promise.all([shown(),player.reload()]);
+    assert.equal(await player.locator('.photo-layer.visible img').count(),1);
     assert.deepEqual(errors,[]);
     console.log('PASS mobile story preview, sequential playback, completion and strict group filtering');
   }finally{
