@@ -28,14 +28,15 @@ export function decryptSecret(dir,encoded){
 }
 export function immichClient(base,key){
   const origin=validateBase(base);
-  async function request(path,body,media=false){
+  async function request(path,body,media=false,timeout=10000){
     let res;try{
-      res=await fetch(origin+'/api'+path,{method:body?'POST':'GET',headers:{'x-api-key':key,Accept:media?'image/*':'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(10000)});
+      res=await fetch(origin+'/api'+path,{method:body?'POST':'GET',headers:{'x-api-key':key,Accept:media==='video'?'video/mp4,video/webm':media?'image/*':'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(timeout)});
     }catch{throw Error('Immich could not be reached at the final URL (redirects are not followed)');}
     if(!res.ok)throw Error('Immich returned HTTP '+res.status+'; check the URL, version and read-only key permissions');
     if(media){
       const type=(res.headers.get('content-type')||'').split(';')[0].toLowerCase();
-      if(!['image/jpeg','image/png','image/webp','image/gif'].includes(type))throw Error('Unsupported image response');
+      const types=media==='video'?['video/mp4','video/webm']:['image/jpeg','image/png','image/webp','image/gif'];
+      if(!types.includes(type))throw Error('Unsupported image response');
       const max=12*1024*1024;
       if(Number(res.headers.get('content-length'))>max)throw Error('Image exceeds the preview size limit');
       const chunks=[];let size=0;
@@ -63,15 +64,21 @@ export function immichClient(base,key){
     }
     throw Error('People catalog exceeds safe pagination limit');
   }
-  async function select(albums,people,allPeople){
+  async function select(albums,people,allPeople,exactId,details,rich=false,type='IMAGE'){
     const or=[];
     if(albums.length)or.push({albumIds:{any:albums}});
     if(people.length)or.push({personIds:{[allPeople?'all':'any']:people}});
     if(!or.length)return [];
-    const result=await request('/search/random',{size:60,filter:{type:{eq:'IMAGE'},visibility:{eq:'timeline'},or}});
+    const filter={type:{eq:type},visibility:{eq:'timeline'},or};
+    if(exactId){
+      if(!uuid.test(exactId))return [];
+      filter.id={eq:exactId};
+    }
+    const result=await request('/search/random',{size:exactId?1:type==='VIDEO'?10:60,filter,...(rich?{withPeople:true,withExif:true}:{})},false,type==='VIDEO'?1600:10000);
     if(!Array.isArray(result))throw Error('Unexpected search result');
-    // Only IDs of image assets returned by the exact restricted search leave this adapter.
-    return [...new Set(result.filter(a=>uuid.test(a.id)&&a.type==='IMAGE'&&a.visibility!=='locked'&&a.visibility!=='hidden'&&a.visibility!=='archive').map(a=>a.id))];
+    const assets=result.filter(a=>uuid.test(a?.id)&&(!exactId||a.id===exactId)&&!a.isTrashed&&a.type===type&&a.visibility==='timeline');
+    if(details)for(const asset of assets)details.set(asset.id,asset);
+    return [...new Set(assets.map(a=>a.id))];
   }
-  return {origin,version,catalog,select,details:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id);},thumbnail:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id+'/thumbnail?size=preview',null,true);}};
+  return {origin,version,catalog,select,video:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id+'/video/playback',null,'video');},details:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id);},thumbnail:id=>{if(!uuid.test(id))throw Error('Invalid asset ID');return request('/assets/'+id+'/thumbnail?size=preview',null,true);}};
 }
