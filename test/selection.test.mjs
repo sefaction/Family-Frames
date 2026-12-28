@@ -68,8 +68,17 @@ test('authenticated frame-only hide, undo, stale delete rejection, permanent rev
     assert.equal((await req(report,'POST',{asset,revision:saved.revision})).status,200);
     const [row]=await (await req(root+'/history')).json();
     const body={revision:saved.revision,seq:row.seq};
+    const beat=report.replace('/shown/','/heartbeat/');
+    const player={revision:saved.revision,client:'syntheticplayer',asset};
+    assert.equal((await req(beat,'POST',player,false)).status,200);
+    assert.equal((await req(root+'/control','GET',null,false)).status,401);
+    assert.equal((await req(root+'/control','POST',{...body,action:'next'},false)).status,401);
+    assert.equal((await req(root+'/control','POST',{...body,action:'next'})).status,200);
+    assert.equal((await (await req(root+'/control')).json()).current.seq,row.seq);
+    assert.equal((await (await req(peer+'/control')).json()).current,null);
     assert.equal((await req(root+'/hide','POST',body,false)).status,401);
     const hidden=await (await req(root+'/hide','POST',body)).json();
+    assert.equal((await req(beat,'POST',player,false)).status,404);
     assert.equal((await req(img)).status,404);
     const same=(await (await req('/api'+other.displayPath)).json()).images[0];
     assert.equal(same.split('/').pop(),asset);

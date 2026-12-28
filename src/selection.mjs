@@ -1,11 +1,12 @@
+import {scheduleDefaults,validSchedule,temporaryStore} from './fleet.mjs';
 import {styleDefaults,validStyle,focusStore} from './style.mjs';
 import {storyDefaults,validCalendar,storyStore} from './stories.mjs';
 // Only rank previously authorized candidates. Never add to the provider result.
-export const mixDefaults={...styleDefaults,...storyDefaults,balance:false,spaceBursts:false,newEvery:0};
+export const mixDefaults={...scheduleDefaults,...styleDefaults,...storyDefaults,balance:false,spaceBursts:false,newEvery:0};
 export function preferences(input={},previous={}){
   if(!input||Array.isArray(input)||typeof input!=='object')throw Error('Invalid frame preferences');
   const opts={...mixDefaults,...previous,...input};
-  if(!validStyle(opts)||!validCalendar(opts)||Object.keys(input).some(k=>!Object.hasOwn(mixDefaults,k))||
+  if(!validSchedule(opts)||!validStyle(opts)||!validCalendar(opts)||Object.keys(input).some(k=>!Object.hasOwn(mixDefaults,k))||
      typeof opts.balance!=='boolean'||typeof opts.spaceBursts!=='boolean'||
      ![0,3,5,10].includes(opts.newEvery))throw Error('Invalid frame rotation');
   return opts;
@@ -90,7 +91,7 @@ export function selectionStore(db){
   `);
   const hidden=id=>db.prepare('SELECT seq,asset FROM suppressed WHERE frame_id=? ORDER BY seq DESC').all(id);
   return {
-    hidden,...focusStore(db),stories:storyStore(db),
+    hidden,temporary:temporaryStore(db),...focusStore(db),stories:storyStore(db),
     turn:id=>db.prepare('SELECT n FROM turns WHERE frame_id=?').get(id)?.n||0,
     load(id){return preferences(JSON.parse(db.prepare('SELECT settings FROM frame_preferences WHERE frame_id=?').get(id)?.settings||'{}'));},
     save(id,opts){db.prepare('INSERT OR REPLACE INTO frame_preferences VALUES(?,?)').run(id,JSON.stringify(opts));},

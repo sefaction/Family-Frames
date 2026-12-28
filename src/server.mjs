@@ -1,3 +1,4 @@
+import {monitor} from './fleet.mjs';
 import {style,framing} from './style.mjs';
 import {localDay,allowed,plan,celebrate} from './stories.mjs';
 import {mix,preferences} from './selection.mjs';
@@ -89,7 +90,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     const current=store.byToken(frame.token);
     return current&&current.revision===frame.revision&&(!providerRevision||store.provider()?.revision===providerRevision);
   }
-  const stories=store.selection.stories;
+  const stories=store.selection.stories,temporary=store.selection.temporary,fleet=monitor();
   const sample=id=>({...demoDetails(id),localDateTime:({forest:'2025-05-18',ocean:'2023-03-12',sunset:'2026-06-10'})[id]||'2024-05-18',
     people:demoDetails(id).people.map(p=>({...p,birthDate:p.id==='demo-person-a'?'2021-01-18':'2022-02-15'}))});
   async function getAssets(frame,forStory=false){
@@ -123,7 +124,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       .filter(id=>!hidden.has(id)&&allowed(details.get(id),o));
     // Continue a short sequence across random sample rotation, but only on
     // positive, freshly filtered exact matches. Never trust a saved ID alone.
-    const wanted=stories.get(frame)[0];
+    const wanted=temporary.get(frame.id,'pin')?.value||stories.get(frame)[0];
     if(wanted&&!hidden.has(wanted)&&!ids.includes(wanted)){
       const exact=await client.select(frame.albums,frame.people,frame.allPeople,wanted,details,true);
       if(exact.includes(wanted)&&allowed(details.get(wanted),o))ids.push(wanted);
@@ -166,6 +167,18 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     try{
       // Demo management is intentionally loopback-only. Live admin sessions over a non-loopback host require secure cookies and protected HTTPS termination.
       const path=new URL(req.url,'http://localhost').pathname;
+      const heartbeat=path.match(/^\/api\/heartbeat\/([0-9a-f]{48})$/);
+      if(heartbeat&&req.method==='POST'){
+        const origin=displayAddress?.origin||managementOrigin(req);
+        if(req.headers.origin!==origin||req.headers.host!==new URL(origin).host||
+          (!displayAddress&&!managementHost(req)))return json(res,403,{error:'Invalid player origin'});
+        const b=await readJson(req),frame=store.byToken(heartbeat[1]);
+        if(!frame||frame.revision!==b?.revision)return json(res,404,{error:'Link changed'});
+        if(temporary.sleeping(frame)||temporary.get(frame.id,'pin'))fleet.cancel(frame);
+        const answer=fleet.beat(frame,b);
+        if(!answer)return json(res,429,{error:'Please wait'});
+        return json(res,200,answer);
+      }
       const shown=path.match(/^\/api\/shown\/([0-9a-f]{48})$/);
       if(shown&&req.method==='POST'){
         // Only the display's own origin may report. This never grants management access.
@@ -264,6 +277,33 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           if(!admin(req))return json(res,401,{error:'Admin authorization required'});
           return json(res,201,attachLink(store.create(f)));
         }
+        const control=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/control$/);
+        if(control&&['GET','POST'].includes(req.method)){
+          const b=req.method==='POST'?await readJson(req):null;
+          const frame=store.byId(control[1]);
+          if(!admin(req))return json(res,401,{error:'Admin authorization required'});
+          if(!frame?.enabled)return json(res,404,{error:'Unavailable frame'});
+          const id=frame.id;
+          if(req.method==='POST'){
+            if(req.headers.origin!==managementOrigin(req))return json(res,403,{error:'Admin origin required'});
+            if(b?.revision!==frame.revision)return json(res,409,{error:'Refresh the frame first.'});
+            if(b.action==='wake')temporary.set(id,'wake','awake',b.minutes);
+            else if(b.action==='schedule')temporary.clear(id,'wake');
+            else if(b.action==='release')temporary.clear(id,'pin');
+            else if(b.action==='pin'){
+              const row=store.playback.recent(id).find(r=>r.seq===b.seq);
+              if(!row)return json(res,409,{error:'Photo unavailable'});
+              temporary.set(id,'pin',row.asset,b.minutes);
+              fleet.cancel(frame);stories.clear(id);cache.delete(id);
+            }else if(temporary.sleeping(frame)||temporary.get(id,'pin')||!fleet.send(frame,b.action))
+              return json(res,409,{error:'One active player and no pending action required.'});
+          }
+          const state=fleet.status(frame);
+          const row=store.playback.recent(id).find(r=>r.asset===state.asset);
+          delete state.asset;
+          return json(res,200,{...state,current:row?{seq:row.seq,shownAt:row.shown_at}:null,
+            sleeping:temporary.sleeping(frame),wake:temporary.get(id,'wake')?.expires,pin:temporary.get(id,'pin')?.expires});
+        }
         const focus=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})\/focus$/);
         if(focus&&req.method==='POST'){
           const b=await readJson(req),frame=store.byId(focus[1]);
@@ -291,7 +331,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           if(b.action==='start'){
             if(!['then','growing','same'].includes(b.mode)||!ids.length||JSON.stringify(ids)!==JSON.stringify(b.ids))
               return json(res,409,{error:'Selection changed. Preview again before starting.'});
-            stories.start(frame,ids);
+            temporary.clear(frame.id,'pin');stories.start(frame,ids);
           }
           return json(res,200,{ids,active:stories.get(frame).length});
         }
@@ -315,7 +355,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
             if(!admin(req)||req.headers.origin!==managementOrigin(req))return json(res,403,{error:'Admin origin required'});
             if(body?.name!==old.name||body.revision!==old.revision||!store.remove(old.id,old.revision))
               return json(res,409,{error:'Frame changed. Reload before deleting.'});
-            cache.delete(old.id);return json(res,200,{ok:true});
+            cache.delete(old.id);fleet.forget(old.id);return json(res,200,{ok:true});
           }
           if(req.method==='PUT'&&!m[2]){
             const b=await readJson(req);if(b.revision!==old.revision)return json(res,409,{error:'Frame changed; refresh before saving'});
@@ -342,6 +382,9 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       if(display&&req.method==='GET'){
         const frame=store.byToken(display[1]);if(!frame)return json(res,404,{error:'Frame not found or disabled'});
         try{
+          const params=new URL(req.url,'http://localhost').searchParams;
+          const player=params.get('player')==='1';
+          if(player&&temporary.sleeping(frame))return json(res,200,{sleeping:true,revision:frame.revision,images:[]});
           const draft=admin(req)&&new URL(req.url,'http://localhost').searchParams.get('layout')==='1';
           const data=await getAssets(frame,draft?'draft':false);if(!assertCurrent(frame,data.providerRevision))return json(res,409,{error:'Frame changed'});
           const smart=new URL(req.url,'http://localhost').searchParams.get('smart')==='1';
@@ -349,13 +392,18 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
             frame.preferences,data.fresh,store.selection.turn(frame.id)):data.ids;
           const opts=frame.preferences;
           if(smart)ids=celebrate(ids,data.details,opts,store.selection.turn(frame.id),localDay(opts.zone));
-          let story=false;
-          if(smart){
+          let story=false,pinned=false;
+          const pin=temporary.get(frame.id,'pin');
+          if(smart&&pin){
+            if(ids.includes(pin.value)){ids=[pin.value];pinned=true;}
+            else temporary.clear(frame.id,'pin');
+          }
+          if(smart&&!pinned){
             const [first]=stories.get(frame);
             if(first&&ids.includes(first)){ids=[first];story=true;}
             else if(first)stories.clear(frame.id);
           }
-          return json(res,200,{...(smart?{style:style(opts),...framing(store.selection,draft&&admin(req)?{...frame,preferences:{...opts,smartFit:true,portraits:true}}:frame,data,ids)}:{}),...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
+          return json(res,200,{...(pinned?{pinned:true}:{}),...(smart?{style:style(opts),...framing(store.selection,draft&&admin(req)?{...frame,preferences:{...opts,smartFit:true,portraits:true}}:frame,data,ids)}:{}),...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
         }catch{return json(res,503,{error:'Selected photo source is unavailable'});}
       }
       const meta=path.match(/^\/api\/photo-info\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);
