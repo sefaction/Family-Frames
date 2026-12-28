@@ -42,7 +42,7 @@
     if(seconds&&!paused&&left>0)node.fadeTimer=setTimeout(function(){node.style.opacity='0';},left);
   }
   function pair(config,first,box){
-    if(!config.style||!config.style.portraits||!config.layout||config.story||reduced()||
+    if(!config.style||!config.style.portraits||!config.layout||config.story||config.chronological||reduced()||
       box.clientWidth<box.clientHeight*1.25||!('objectFit' in document.documentElement.style))return '';
     var portrait=function(url){var meta=config.layout[url.split('/').pop()];return meta&&meta.portrait;};
     if(!portrait(first))return '';
