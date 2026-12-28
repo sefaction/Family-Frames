@@ -63,7 +63,7 @@ export function immichClient(base,key){
     }
     throw Error('People catalog exceeds safe pagination limit');
   }
-  async function select(albums,people,allPeople,exactId){
+  async function select(albums,people,allPeople,exactId,details){
     const or=[];
     if(albums.length)or.push({albumIds:{any:albums}});
     if(people.length)or.push({personIds:{[allPeople?'all':'any']:people}});
@@ -75,6 +75,7 @@ export function immichClient(base,key){
     }
     const result=await request('/search/random',{size:exactId?1:60,filter});
     if(!Array.isArray(result))throw Error('Unexpected search result');
+    if(details)for(const asset of result)if(uuid.test(asset?.id))details.set(asset.id,asset);
     // Only IDs of image assets returned by the exact restricted search leave this adapter.
     return [...new Set(result.filter(a=>uuid.test(a.id)&&(!exactId||a.id===exactId)&&!a.isTrashed&&a.type==='IMAGE'&&a.visibility!=='locked'&&a.visibility!=='hidden'&&a.visibility!=='archive').map(a=>a.id))];
   }

@@ -24,6 +24,7 @@ export function playbackStore(db){
   const recent=db.prepare('SELECT seq,asset,shown_at FROM playback WHERE frame_id=? ORDER BY seq DESC LIMIT ?');
   const record=db.prepare('INSERT OR REPLACE INTO playback(frame_id,asset,shown_at) VALUES (?,?,?)');
   return {
+    trail:id=>recent.all(id,180).map(row=>row.asset),
     recent:id=>recent.all(id,20),
     shown(id,asset){
       const [last]=recent.all(id,1);

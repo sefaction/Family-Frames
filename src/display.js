@@ -66,12 +66,14 @@
       setTimeout(function(){if(old.parentNode===stage&&old!==active)stage.removeChild(old);},duration+80);}
     updateInfo(url,++displayGeneration);
   }
-  var back=[],forward=[],recent=[],failed=[];
+  var back=[],forward=[],recent=[],failed=[],confirmed='';
   function report(url,c){
     // Fire and forget. Older displays must keep playing even if history is offline.
     try{
       var xhr=new XMLHttpRequest();
       xhr.open('POST','/api/shown/'+token,true);
+      confirmed='';
+      xhr.onload=function(){if(current===url&&xhr.status===200)confirmed=url;};
       xhr.timeout=5000;
       xhr.setRequestHeader('Content-Type','application/json');
       xhr.send(JSON.stringify({asset:url.slice(url.lastIndexOf('/')+1),revision:c.revision}));
@@ -99,6 +101,7 @@
       if(candidate===current||skip.indexOf(candidate)!==-1)continue;
       if(direction<0&&i===images.length-1)return candidate;
       if(rank<score){score=rank;best=candidate;}
+      if(config.ranked&&confirmed===current)break;
     }
     return best||(images.indexOf(current)!==-1?current:images[0]);
   }
