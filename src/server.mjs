@@ -1,3 +1,4 @@
+import { makeVerifier, matchesVerifier } from './password.mjs';
 import { createServer } from 'node:http';
 import { randomBytes,createHash,timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -22,8 +23,8 @@ function frameInput(v,previous){
 }
 async function readJson(req){
   if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))throw Error('JSON required');
-  let bytes=0,result='';for await(const chunk of req){bytes+=chunk.length;if(bytes>32768)throw Error('Request too large');result+=chunk.toString('utf8');}
-  try{return JSON.parse(result);}catch{throw Error('Invalid JSON');}
+  let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>32768)throw Error('Request too large');chunks.push(chunk);}
+  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Error('Invalid JSON');}
 }
 const safeCompare=(a,b)=>timingSafeEqual(createHash('sha256').update(a).digest(),createHash('sha256').update(b).digest());
 const cleanText=(value,max=160)=>typeof value==='string'?value.trim().slice(0,max):'';
@@ -61,13 +62,14 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
   const managementOrigin=req=>adminAddress?adminAddress.origin:(secureCookies?'https://':'http://')+req.headers.host;
   if(adminPassword&&adminPassword.length<12)throw Error('FRAME_ADMIN_PASSWORD must be at least 12 characters');
   const store=openStore(dataDir), sessions=new Map(), cache=new Map();
-  let failed=0,lockedUntil=0;
+  let failed=0,lockedUntil=0,authBusy=false;
+  const locked=()=>!adminPassword&&(Boolean(store.provider())||store.adminVerifier()!==null);
   function session(req){
     const c=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('frame_session='));
     const token=c?.slice(14);if(!token||!sessionRe.test(token))return null;
     const expire=sessions.get(token);if(!expire||expire<Date.now()){sessions.delete(token);return null;}return token;
   }
-  function admin(req){return managementHost(req)&&(adminPassword?Boolean(session(req)):!store.provider());}
+  function admin(req){return managementHost(req)&&(adminPassword?Boolean(session(req)):!locked());}
   function providerClient(p){return immichClient(p.origin,decryptSecret(dataDir,p.key_cipher));}
   async function sourceCatalog(source){
     if(source==='demo')return demoCatalog;
@@ -105,18 +107,45 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
       if(req.method==='GET'&&files[path]){const [file,type]=files[path];return send(res,200,readFileSync(new URL(file,import.meta.url)),type);}
       if(req.method==='GET'&&path==='/'&&!managementHost(req))return json(res,404,{error:'Management is on a different origin'});
       if(req.method==='GET'&&path==='/')return html(res,render('Family Frames','<main class="dashboard"><header><p class="eyebrow">FRAME STUDIO</p><h1>Family Frames</h1><p>Manage your displays and their photo sources from one place.</p></header><section id="workspace" aria-live="polite">Loading…</section></main>','/admin.js'));
-      if(path==='/api/session'&&req.method==='GET'){if(!managementHost(req))return json(res,404,{error:'Management is on a different origin'});return json(res,200,{authenticated:admin(req),requiresLogin:Boolean(adminPassword),locked:!adminPassword&&Boolean(store.provider()),secure:secureCookies,liveConnectionEnabled:Boolean(adminPassword),displayOrigin:displayAddress?.origin??null});}
-      if(path==='/api/login'&&req.method==='POST'){
-        if(!adminPassword||!managementHost(req))return json(res,403,{error:'Admin login requires localhost or HTTPS configuration'});
-        if(Date.now()<lockedUntil)return json(res,429,{error:'Too many attempts; wait a minute'});
-        const b=await readJson(req);
-        if(typeof b.password!=='string'||!safeCompare(b.password,adminPassword)){
-          if(++failed>=5){lockedUntil=Date.now()+60000;failed=0;}return json(res,401,{error:'Invalid password'});
-        }
-        failed=0;const s=randomBytes(32).toString('hex');sessions.set(s,Date.now()+8*3600000);
-        for(const [t,expires] of sessions)if(expires<Date.now())sessions.delete(t);
-        if(sessions.size>1000)sessions.delete(sessions.keys().next().value);
-        return json(res,200,{ok:true},{'Set-Cookie':cookie(s,28800)});
+      if(path==='/api/session'&&req.method==='GET'){if(!managementHost(req))return json(res,404,{error:'Management is on a different origin'});return json(res,200,{authenticated:admin(req),requiresLogin:Boolean(adminPassword),locked:locked(),secure:secureCookies,liveConnectionEnabled:Boolean(adminPassword),displayOrigin:displayAddress?.origin??null});}
+      const changing=path==='/api/manage/password';
+      if((path==='/api/login'||changing)&&req.method==='POST'){
+        if(!adminPassword||!managementHost(req))return json(res,403,{error:'Password authentication is unavailable'});
+        if(changing&&req.headers.origin!==managementOrigin(req))return json(res,403,{error:'Admin origin required'});
+        if(changing&&!session(req))return json(res,401,{error:'Reload this page and sign in again to change your password'});
+        const body=await readJson(req);
+        if(changing&&!session(req))return json(res,401,{error:'Reload this page and sign in again to change your password'});
+        // Serialize verification with session issuance and replacement. Limit memory per process.
+        if(authBusy)return json(res,429,{error:'Another sign-in is in progress. Try again.'});
+        if(Date.now()<lockedUntil)return json(res,429,{error:'Too many attempts. Wait a minute.'});
+        authBusy=true;
+        try{
+          const current=changing?body?.currentPassword:body?.password;
+          const verifier=store.adminVerifier();
+          const valid=typeof current==='string'&&(verifier===null
+            ?safeCompare(current,adminPassword):await matchesVerifier(current,verifier));
+          if(!valid){
+            if(++failed>=5){lockedUntil=Date.now()+60000;failed=0;}
+            return json(res,401,{error:changing?'Current password is incorrect':'Invalid password'});
+          }
+          failed=0;
+          if(changing){
+            const next=body.newPassword;
+            if(typeof next!=='string'||!next.isWellFormed()||/[\r\n]/.test(next)||[...next.trim()].length<12||next.length>256)
+              return json(res,400,{error:'Use 12 to 256 characters, excluding outer spaces from the minimum.'});
+            if(next!==body.confirmPassword)return json(res,400,{error:'New passwords do not match'});
+            if(safeCompare(current,next))return json(res,400,{error:'Choose a different password'});
+            const replacement=await makeVerifier(next);
+            if(!session(req))return json(res,401,{error:'Reload this page and sign in again to change your password'});
+            store.setAdminVerifier(replacement);
+            sessions.clear();
+            return json(res,200,{ok:true},{'Set-Cookie':cookie('',0)});
+          }
+          const s=randomBytes(32).toString('hex');sessions.set(s,Date.now()+8*3600000);
+          for(const [t,expires] of sessions)if(expires<Date.now())sessions.delete(t);
+          if(sessions.size>1000)sessions.delete(sessions.keys().next().value);
+          return json(res,200,{ok:true},{'Set-Cookie':cookie(s,28800)});
+        }finally{authBusy=false;}
       }
       if(path==='/api/logout'&&req.method==='POST'){const s=session(req);if(s)sessions.delete(s);return json(res,200,{ok:true},{'Set-Cookie':cookie('',0)});}
       if(path.startsWith('/api/manage/')){
@@ -128,6 +157,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
           if(typeof b.url!=='string'||typeof b.key!=='string'||b.key.length<8||b.key.length>1024)return json(res,400,{error:'URL and read-only API key required'});
           const client=immichClient(b.url,b.key);
           const version=await client.version(),catalog=await client.catalog();
+          if(!admin(req))return json(res,401,{error:'Admin authorization required'});
           store.setProvider(client.origin,encryptSecret(dataDir,b.key),version);cache.clear();
           return json(res,200,{connected:true,origin:client.origin,version,albumCount:catalog.albums.length,peopleCount:catalog.people.length});
         }
@@ -138,19 +168,24 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         }
         if(path==='/api/manage/frames'&&req.method==='GET')return json(res,200,store.list().map(attachLink));
         if(path==='/api/manage/frames'&&req.method==='POST'){
-          const f=frameInput(await readJson(req));await checkSources(f);return json(res,201,attachLink(store.create(f)));
+          const f=frameInput(await readJson(req));await checkSources(f);
+          if(!admin(req))return json(res,401,{error:'Admin authorization required'});
+          return json(res,201,attachLink(store.create(f)));
         }
         const m=path.match(/^\/api\/manage\/frames\/([a-z0-9-]{1,40})(\/rotate)?$/);
         if(m){
           const old=store.byId(m[1]);if(!old)return json(res,404,{error:'Frame not found'});
           if(req.method==='PUT'&&!m[2]){
             const b=await readJson(req);if(b.revision!==old.revision)return json(res,409,{error:'Frame changed; refresh before saving'});
-            const f=frameInput(b,old.display);await checkSources(f);const saved=store.update(old.id,f,old.revision);
+            const f=frameInput(b,old.display);await checkSources(f);
+            if(!admin(req))return json(res,401,{error:'Admin authorization required'});
+            const saved=store.update(old.id,f,old.revision);
             if(!saved)return json(res,409,{error:'Frame changed; refresh before saving'});
             cache.delete(old.id);return json(res,200,attachLink(saved));
           }
           if(req.method==='POST'&&m[2]){
             const b=await readJson(req);if(b.revision!==old.revision)return json(res,409,{error:'Frame changed; refresh before rotating'});
+            if(!admin(req))return json(res,401,{error:'Admin authorization required'});
             const saved=store.rotate(old.id,old.revision);if(!saved)return json(res,409,{error:'Frame changed'});
             cache.delete(old.id);return json(res,200,attachLink(saved));
           }

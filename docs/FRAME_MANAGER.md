@@ -13,3 +13,11 @@ Each frame can select albums and people. Albums or people match; the optional al
 - This is a second development increment, not a release. Live installation, real Immich version and key permissions, HTTPS configuration, actual Frameo hardware and device recovery remain unverified. Do not enable real media until independent review and exact-head CI complete.
 - Tests use a synthetic local HTTP fixture for the v4 contract; v3.2+ support needs isolated verification against the actual installed server. See the [Immich API](https://api.immich.app/endpoints/search/searchAssets), [v3.2 search changes](https://github.com/immich-app/immich/discussions/31408) and [v4 migration notes](https://immich.app/blog/v4-migration).
 - Advanced settings (metadata, tags, exclusions, memories, split layouts, remote management, offline cache, exact provider role and deployment verification) are follow-up roadmap work, not claimed complete.
+
+## Change the admin password
+
+In the signed-in dashboard, select **Change password** next to **Sign out**. Save any unsaved frame edits first. Enter your current password, then enter and confirm a different password of 12 to 256 characters. Choose **Update password** and sign in again. Use HTTPS for remote administration. Direct HTTP sends both passwords without transport encryption.
+
+The change signs out all admin browsers. It leaves the display links, frame settings and Immich connection alone. Local demo mode has no password control. A configured password file or environment variable is still required to enable authenticated administration.
+
+The configured password starts the first login. After a change, only the salted scrypt verifier in the private settings database is used for login. The service never writes the new password to the bootstrap file or environment. Changing those inputs alone will no longer reset the password. Keep the bootstrap secret private. See [offline recovery and rollback](UNRAID.md#admin-password-recovery) before restoring a backup or running an older version.
