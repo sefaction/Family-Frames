@@ -106,6 +106,19 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
     assert.equal(await player.evaluate(()=>localStorage.length+sessionStorage.length),0);
     await player.context().setOffline(false);
     await player.locator('.photo-layer.visible img').first().waitFor();
+    // Feed only generated fixtures, with an undecodable local clip. The
+    // successful still should stay visible and the player must release video.
+    await player.emulateMedia({reducedMotion:'no-preference'});
+    await player.route('**/api/display/**',async route=>{
+      const response=await route.fetch(),data=await response.json();
+      data.clips=data.images.map(url=>url.split('/').pop());
+      await route.fulfill({response,json:data});
+    });
+    await player.route('**/motion/**',route=>route.fulfill({contentType:'video/webm',body:'unplayable fixture'}));
+    await Promise.all([player.waitForRequest(r=>r.url().includes('/motion/')),player.reload()]);
+    await player.locator('.photo-layer.visible img').first().waitFor();
+    await player.locator('video').waitFor({state:'detached'});
+    assert.ok(await current());
     assert.deepEqual(errors,[]);
     console.log('PASS mobile story preview, sequential playback, completion and strict group filtering');
   }finally{

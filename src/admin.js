@@ -358,6 +358,7 @@ function preview(frame,drafting=false){
   }
   function show(){
     const id=++generation,url=images[index];
+    PhotoStyle.stop(box);
     companion=null;image.style.width='';image.style.left='';
     info={};
     next.hidden=true;
@@ -373,6 +374,7 @@ function preview(frame,drafting=false){
       ribbon.textContent=(config.widgets||[]).join(' · ');
       box.replaceChildren(background,image,clock,details,ribbon);started=Date.now();
       paint(look,fit);
+      if(drafting&&!companion&&!config.pinned)PhotoStyle.motion(box,config,url,false);
       note.textContent='Saved preview · '+(index+1)+' of '+images.length+(frame.source==='immich'?' sampled':'');
       next.hidden=images.length<2;
     };
@@ -665,6 +667,8 @@ function editor(saved,frames,state){
       },'danger'));
   }
   const prefs=frame.preferences||{};
+  const clips=check('Muted short videos and Live Photos',prefs.clips);
+  timing.append(clips.row,el('p','Up to 12 seconds or the slide duration. Preview after saving. Unsupported clips keep their still image.'));
   const quiet=check('Quiet hours',prefs.quiet);
   const hours=el('details'),times={};
   hours.append(el('summary','Sleep schedule'),quiet.row,el('p','Black screen only. Uses the time zone under Photos. Equal times skip the period.'));
@@ -829,7 +833,7 @@ function editor(saved,frames,state){
     if(copied){
       for(const key of ['transition','duration','backdrop','overlaySize'])options[key]=copied.display[key];
     }
-    const payload={preferences:{...extras(),...schedule(),...(saved?styleValues():{}),...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
+    const payload={preferences:{clips:clips.field.checked,...extras(),...schedule(),...(saved?styleValues():{}),...photos.calendar(),balance:balance.field.checked,spaceBursts:burst.field.checked,newEvery:Number(fresh.value)},name:name.value,enabled:enabled.field.checked,fit:copied?copied.fit:fit.value,
       interval:copied?copied.interval:Number(interval.value),display:options,...photos.value(),revision:frame.revision};
     busy=true;save.disabled=back.disabled=true;
     status.textContent='Saving…';

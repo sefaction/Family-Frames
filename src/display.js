@@ -14,7 +14,7 @@
   }
   function schedule(ms){clearTimeout(timer);timer=setTimeout(function(){load(paused||Date.now()<nextDue?0:1);},ms);}
   function hold(c){nextDue=Date.now()+c.interval*1000;schedule(Math.min(4000,c.interval*1000));}
-  function neutral(message){widgets(null);displayGeneration++;current='';side='';active=null;clean(stage);clean(info);clock.style.display='none';state.textContent=message;state.style.display='block';}
+  function neutral(message){widgets(null);PhotoStyle.stop(active);displayGeneration++;current='';side='';active=null;clean(stage);clean(info);clock.style.display='none';state.textContent=message;state.style.display='block';}
   function two(n){return n<10?'0'+n:String(n);}
   function updateClock(){
     var o=options(config),d=new Date(),h=d.getHours(),t;
@@ -50,7 +50,7 @@
   var started=0,side='';
   function present(img,url,c,other){
     var style=c.style||{},meta=c.layout&&c.layout[url.split('/').pop()];
-    widgets(c);started=Date.now();
+    PhotoStyle.stop(active);widgets(c);started=Date.now();
     side=other?other.getAttribute('src'):'';
     var supportsFit='objectFit' in img.style;
     if(supportsFit)PhotoStyle.position(img,style,c.fit,meta,c.interval);
@@ -79,6 +79,7 @@
     void layer.offsetWidth;layer.className='photo-layer visible '+transition;
     if(old&&old.parentNode===stage){old.className='photo-layer outgoing '+transition;
       setTimeout(function(){if(old.parentNode===stage&&old!==active)stage.removeChild(old);},duration+80);}
+    if(!other&&!c.pinned)PhotoStyle.motion(layer,c,url,paused);
     updateInfo(url,++displayGeneration);
   }
   var back=[],forward=[],recent=[],failed=[],confirmed='';
@@ -216,6 +217,7 @@
   document.getElementById('next').onclick=function(){showControls();load(1);};
   pause.onclick=function(){paused=!paused;
     PhotoStyle.fade(info,config&&config.style&&config.style.fadeAfter,started,paused);
+    if(paused)PhotoStyle.stop(active);
     if(active&&active.querySelector('img'))active.querySelector('img').style.animationPlayState=paused?'paused':'running';
     pause.textContent=paused?'▶':'Ⅱ';pause.setAttribute('aria-label',paused?'Resume slideshow':'Pause slideshow');showControls();load(paused?0:1);};
   document.addEventListener('keydown',function(e){if(e.target&&e.target.tagName==='BUTTON')return;if(e.key==='ArrowLeft')load(-1);else if(e.key==='ArrowRight')load(1);else if(e.key===' '){e.preventDefault();pause.click();}});

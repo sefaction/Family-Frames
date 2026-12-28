@@ -1,3 +1,4 @@
+import {playable,resolveClip,search} from './clips.mjs';
 import {themes,during,collection,reminder,weatherClient} from './events.mjs';
 import {monitor} from './fleet.mjs';
 import {style,framing} from './style.mjs';
@@ -118,7 +119,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         await Promise.all(old.ids.slice(0,2).map(async id=>{
           const extra=new Map();
           try{
-            const exact=await client.select(frame.albums,frame.people,frame.allPeople,id,extra,true);
+            const exact=await search(client,frame,id,extra,true);
             if(exact.includes(id))details.set(id,extra.get(id));
           }catch{/* Preserve full fit when extra metadata is unavailable. */}
         }));
@@ -128,13 +129,13 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     const details=new Map(),client=providerClient(p);
     const o=frame.preferences;
     const rich=Boolean(o.reminders.length||o.collection||o.smartFit||o.portraits||forStory||o.balance||o.spaceBursts||o.minPeople||o.memories||o.birthday||stories.get(frame).length);
-    const ids=(await client.select(frame.albums,frame.people,frame.allPeople,null,details,rich))
+    const ids=(await search(client,frame,null,details,rich))
       .filter(id=>!hidden.has(id)&&allowed(details.get(id),o));
     // Continue a short sequence across random sample rotation, but only on
     // positive, freshly filtered exact matches. Never trust a saved ID alone.
     const wanted=temporary.get(frame.id,'pin')?.value||stories.get(frame)[0];
     if(wanted&&!hidden.has(wanted)&&!ids.includes(wanted)){
-      const exact=await client.select(frame.albums,frame.people,frame.allPeople,wanted,details,true);
+      const exact=await search(client,frame,wanted,details,true);
       if(exact.includes(wanted)&&allowed(details.get(wanted),o))ids.push(wanted);
     }
     if(!assertCurrent(frame,p.revision))throw Error('Frame configuration changed');
@@ -163,7 +164,7 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
     try{
       const provider=providerClient(p);
       const details=new Map();
-      const ids=await provider.select(frame.albums,frame.people,frame.allPeople,row.asset,details,Boolean(frame.preferences.minPeople));
+      const ids=await search(provider,frame,row.asset,details,Boolean(frame.preferences.minPeople));
       if(!ids.includes(row.asset)||!allowed(details.get(row.asset),frame.preferences)||!current())return missing();
       const image=await provider.thumbnail(row.asset);
       if(!current())return missing();
@@ -435,7 +436,8 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
               ids=sorted.slice(i).concat(sorted.slice(0,i));chronological=true;
             }
           }
-          return json(res,200,{...(widgets.length?{widgets}:{}),...(note?{message:note.value,ttl:note.expires-Date.now()}:{}),
+          const clips=opts.clips?ids.filter(id=>playable(data.details.get(id))):[];
+          return json(res,200,{...(clips.length?{clips}:{}),...(widgets.length?{widgets}:{}),...(note?{message:note.value,ttl:note.expires-Date.now()}:{}),
             ...(seasonal?{season:opts.theme}:{}),...(chronological?{chronological:true}:{}),
             ...(pinned?{pinned:true}:{}),...(smart?{style:{...style(opts),...seasonal},...framing(store.selection,draft&&admin(req)?{...frame,preferences:{...opts,smartFit:true,portraits:true}}:frame,data,ids)}:{}),...(story?{story:true}:{}),...(opts.memories||opts.birthday||frame.preferences.balance||frame.preferences.spaceBursts||frame.preferences.newEvery?{ranked:true}:{}),fit:frame.fit,interval:frame.interval,revision:frame.revision,display:frame.display,images:ids.map(id=>'/media/'+frame.token+'/'+id)});
         }catch{return json(res,503,{error:'Selected photo source is unavailable'});}
@@ -451,9 +453,25 @@ export function createApp({dataDir=resolve(process.env.DATA_DIR||'data'),adminPa
         const p=store.provider();if(!p||p.revision!==data.providerRevision)return json(res,409,{error:'Connection changed'});
         try{
           const asset=await providerClient(p).details(meta[2]);
-          if(!assertCurrent(frame,p.revision)||asset?.id!==meta[2]||asset?.type!=='IMAGE'||['locked','hidden','archive'].includes(asset.visibility)||asset.isTrashed)return json(res,404,{error:'Image not assigned to this frame'});
+          if(!assertCurrent(frame,p.revision)||asset?.id!==meta[2]||(asset?.type!=='IMAGE'&&!(frame.preferences.clips&&asset?.type==='VIDEO'))||['locked','hidden','archive'].includes(asset.visibility)||asset.isTrashed)return json(res,404,{error:'Image not assigned to this frame'});
           return json(res,200,photoInfo(asset,options));
         }catch{return json(res,200,{});}
+      }
+      const motion=path.match(/^\/motion\/([0-9a-f]{48})\/([0-9a-f-]{36})$/);
+      if(motion&&req.method==='GET'){
+        const frame=store.byToken(motion[1]),id=motion[2];
+        const deny=()=>json(res,404,{error:'Motion unavailable'});
+        if(!frame?.preferences.clips||frame.source!=='immich'||!uuid.test(id)||temporary.sleeping(frame))return deny();
+        try{
+          const data=await getAssets(frame),p=store.provider();
+          if(!p||!assertCurrent(frame,data.providerRevision)||!data.ids.includes(id))return deny();
+          const client=providerClient(p);
+          const key=await resolveClip(client,frame,id,allowed);
+          if(!key||!assertCurrent(frame,p.revision))return deny();
+          const media=await client.video(key);
+          if(!assertCurrent(frame,p.revision)||temporary.sleeping(frame))return deny();
+          return send(res,200,media.bytes,media.type,{'Content-Length':String(media.bytes.length)});
+        }catch{return deny();}
       }
       const media=path.match(/^\/media\/([0-9a-f]{48})\/([a-z0-9-]{1,40})$/i);
       if(media&&req.method==='GET'&&tokenRe.test(media[1])){
